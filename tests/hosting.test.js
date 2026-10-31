@@ -1,8 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { MongoMemoryServer } from 'mongodb-memory-server';
 import request from 'supertest';
 import { setup, testPassword } from './helpers.js';
 
@@ -44,4 +50,31 @@ test('onboarding behind the HTTPS tunnel uses secure cookies and the public doma
     assert.equal((await post('/auth/forgot', { email: 'onboarding@example.com' })).status, 200);
     assert.ok(mail[1].text.includes(`${origin}/reset-password#`));
   } finally { await env.close(); }
+});
+
+test('the worker container runs without the web server, and an idle role is refused', { timeout: 60000 }, async () => {
+  const mongo = await MongoMemoryServer.create(), cwd = await mkdtemp(join(tmpdir(), 'scout-role-'));
+  // An empty working directory keeps the developer's .env out of the child process.
+  const run = env => {
+    const child = spawn(process.execPath, [fileURLToPath(new URL('../server/index.js', import.meta.url))], { cwd, stdio: ['ignore', 'pipe', 'ignore'],
+      env: { PATH: process.env.PATH, MONGODB_URI: mongo.getUri(), ENCRYPTION_KEY: randomBytes(32).toString('hex'), LOG_DIR: join(cwd, 'logs'), PORT: '3199', ...env } });
+    let output = '';
+    child.stdout.on('data', chunk => { output += chunk; });
+    // Only complete lines: the last element is empty or still being written.
+    return { child, exited: once(child, 'exit'), records: () => output.split('\n').slice(0, -1).map(line => JSON.parse(line)) };
+  };
+  try {
+    const worker = run({ WEB_ENABLED: 'false' });
+    while (!worker.records().some(record => record.event === 'worker.configured') && worker.child.exitCode === null) await sleep(50);
+    worker.child.kill('SIGTERM');
+    const [code] = await worker.exited, events = worker.records().map(record => record.event);
+    assert.equal(code, 0);
+    assert.equal(worker.records().find(record => record.event === 'worker.configured').enabled, true);
+    assert.ok(!events.includes('server.ready'));
+    assert.ok(events.includes('server.stopped'));
+
+    const idle = run({ WEB_ENABLED: 'false', WORKER_ENABLED: 'false' });
+    assert.equal((await idle.exited)[0], 1);
+    assert.ok(idle.records().some(record => record.event === 'server.startup_failed'));
+  } finally { await mongo.stop(); await rm(cwd, { recursive: true, force: true }); }
 });

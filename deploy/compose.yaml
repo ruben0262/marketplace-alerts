@@ -1,0 +1,74 @@
+# Scout in three containers that can each be rebuilt or restarted on its own:
+#   web     site and API; the tunnel reaches it at http://web:3000
+#   worker  marketplace scans, Telegram/email delivery and support mail
+#   tunnel  Cloudflare Tunnel for https://scout.rubenlekli.com
+# web and worker share only MongoDB. Run Compose from this directory; settings
+# and secrets come from deploy/.env (copied from ../.env.example, never committed).
+name: scout
+
+x-app: &app
+  restart: unless-stopped
+  init: true
+  env_file: .env
+  stop_grace_period: 150s
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  logging: &logging
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  web:
+    <<: *app
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: web
+    image: scout-web:latest
+    environment:
+      WEB_ENABLED: "true"
+      WORKER_ENABLED: "false"
+      HOST: 0.0.0.0
+      PORT: 3000
+      APP_URL: ${DOCKER_APP_URL:-http://localhost:3000}
+      COOKIE_SECURE: ${DOCKER_COOKIE_SECURE:-false}
+      TRUST_PROXY: ${DOCKER_TRUST_PROXY:-false}
+    # Loopback only, for checks from the host. Public traffic arrives via the tunnel.
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-3000}:3000"
+    volumes:
+      - web-data:/app/data
+
+  worker:
+    <<: *app
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: worker
+    image: scout-worker:latest
+    environment:
+      WEB_ENABLED: "false"
+      WORKER_ENABLED: "true"
+    # Separate volume: each process rotates its own log file and keeps its own Vinted cookies.
+    volumes:
+      - worker-data:/app/data
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?Set TUNNEL_TOKEN in deploy/.env}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *logging
+
+volumes:
+  web-data:
+  worker-data:

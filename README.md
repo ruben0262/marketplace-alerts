@@ -34,7 +34,7 @@ The URI can include credentials directly or use `<db_username>` / `<db_password>
 npm run dev
 ```
 
-Open **http://localhost:5173**. Vite proxies `/api` to Node on port 3000. Set `APP_URL=http://localhost:5173` for Vite development. The Vite proxy preserves the browser’s host, so `localhost` and `127.0.0.1` both work. The API accepts requests from the browser’s actual same origin and this configured Vite origin; cross-site writes remain rejected. `APP_URL` also sets the origin used in email/recovery links. The worker runs with the API. Set `WORKER_ENABLED=false` for UI-only work.
+Open **http://localhost:5173**. Vite proxies `/api` to Node on port 3000. Set `APP_URL=http://localhost:5173` for Vite development. The Vite proxy preserves the browser’s host, so `localhost` and `127.0.0.1` both work. The API accepts requests from the browser’s actual same origin and this configured Vite origin; cross-site writes remain rejected. `APP_URL` also sets the origin used in email/recovery links. The worker runs with the API. Set `WORKER_ENABLED=false` for UI-only work, or `WEB_ENABLED=false` to run only the worker.
 
 For a compiled local application:
 
@@ -45,16 +45,19 @@ APP_URL=http://localhost:3000 npm start
 
 ## Docker / hosting
 
+The server runs Scout as three containers from [deploy/](deploy/): `web` (site and API), `worker` (scans and deliveries) and `tunnel` (Cloudflare Tunnel). Each can be rebuilt, restarted or stopped without the others; web and worker share only MongoDB. [deploy/README.md](deploy/README.md) covers first-time setup, updates and per-part commands.
+
 ```bash
+cd deploy
 docker compose up -d --build
-docker compose logs -f marketplace-alerts
+docker compose logs -f web worker
 ```
 
-The image builds React and bundles Node plus Python. Atlas remains external; MongoDB data does not depend on the container. The named `scout-data` volume retains Vinted session cookies and rotating operational logs. Containers run without root privileges and have a database-backed healthcheck. The service binds to **127.0.0.1:3000** by default.
+Both images bundle Node plus Python; only `web` contains the React build. Atlas remains external; MongoDB data does not depend on the containers. The `web-data` and `worker-data` volumes retain each process's Vinted session cookies and rotating operational logs. Containers run without root privileges, and `web` has a database-backed healthcheck. `web` binds to **127.0.0.1:3000** on the host for local checks.
 
 Startup logs confirm MongoDB connection and ping before server readiness. API, scans and deliveries produce structured JSON logs in the terminal and `data/logs/scout.jsonl`, with bounded rotation and no credentials or request bodies. See [operations and logging](docs/operations.md) for commands, retention and environment settings.
 
-Behind a reverse proxy, set:
+Behind the tunnel, `deploy/.env` sets:
 
 ```dotenv
 DOCKER_APP_URL=https://scout.rubenlekli.com
@@ -64,19 +67,20 @@ DOCKER_TRUST_PROXY=true
 
 Use `DOCKER_TRUST_PROXY=true` only with one trusted reverse proxy; otherwise leave it false. These Docker settings override the local `COOKIE_SECURE` and `TRUST_PROXY` values, so development can continue over HTTP. Set `BIND_ADDRESS` deliberately if the reverse proxy cannot reach the loopback binding. `APP_PORT` selects the host port. Point the proxy at the app and terminate HTTPS there. `DOCKER_APP_URL` must match the browser's real origin so recovery links and CSRF checks work.
 
-For this installation, create the Cloudflare Tunnel hostname **scout.rubenlekli.com**, pointing to **http://127.0.0.1:3000** when cloudflared runs on the same host. Keep the app port bound to loopback. If cloudflared runs in a separate container, use a shared private Docker network and the service's internal port instead; its own `127.0.0.1` will not reach Scout. Keep the public URL HTTPS and the origin HTTP.
+The Cloudflare Tunnel hostname **scout.rubenlekli.com** points to **http://web:3000**: cloudflared shares the Compose network with `web`, and its own `127.0.0.1` would not reach Scout. Keep the app port bound to loopback, the public URL HTTPS and the origin HTTP.
 
-Copy the ignored `.env` securely to the server; Git does not contain the database password, encryption key, or SMTP password. Preserve the existing encryption key. Before starting the service:
+Copy the ignored `.env` securely to the server as `deploy/.env` and add `TUNNEL_TOKEN`; Git does not contain the database password, encryption key, SMTP password or tunnel token. Preserve the existing encryption key. Before starting the services:
 
 ```bash
+cd deploy
 docker compose config --quiet
 docker compose build
-docker compose run --rm marketplace-alerts npm run check:deployment
+docker compose run --rm worker npm run check:deployment
 docker compose up -d
 docker compose ps
 ```
 
-The deployment check verifies public-origin settings, MongoDB access/indexes, and SMTP TLS/authentication without sending mail. After the tunnel is online, open the public site and check signup, login and a fresh reset link. The container restarts unless explicitly stopped; enable Docker and cloudflared at server boot. A Docker healthcheck reports failures but does not itself restart an unhealthy running process.
+The deployment check verifies public-origin settings, MongoDB access/indexes, and SMTP TLS/authentication without sending mail. After the tunnel is online, open the public site and check signup, login and a fresh reset link. Containers restart unless explicitly stopped; enable Docker at server boot. A Docker healthcheck reports failures but does not itself restart an unhealthy running process.
 
 The background worker claims one search at a time and limits delivery bursts. Database leases permit multiple processes without concurrent work on one search. Scale modestly: Vinted and eBay impose their own rate limits, and each active search/region adds requests. Poll intervals are targets, not guarantees; slow searches can delay others. The default is two minutes, with a fifteen-minute cooldown after a marketplace failure. Search subprocesses have a two-minute hard timeout per source.
 
@@ -193,6 +197,6 @@ The visual direction was informed by [MotionSites](https://motionsites.ai/) and 
 
 `/support` is available before login, with another entry in the app navigation. Messages go only to **hello@flow-solutions.xyz**, from **no-reply@flow-solutions.xyz**, with the customer's email as Reply-To. The confirmation includes a ticket reference and means the request is saved for delivery.
 
-Tickets are persisted in MongoDB, delivered by a separate worker loop, and retried with backoff after SMTP failures. Retries of the same browser submission reuse the ticket; simultaneous workers use a delivery lease. As with SMTP generally, a connection loss after remote acceptance can cause a duplicate on retry; a stable Message-ID helps receivers identify it. Tickets expire from the app database after 90 days; mailbox retention is separate. Keep `WORKER_ENABLED=true` on the server. Request validation, same-origin protection and per-IP/per-email limits apply to the public form. If SMTP is unconfigured, the form gives the direct support email instead of claiming success.
+Tickets are persisted in MongoDB, delivered by a separate worker loop, and retried with backoff after SMTP failures. Retries of the same browser submission reuse the ticket; simultaneous workers use a delivery lease. As with SMTP generally, a connection loss after remote acceptance can cause a duplicate on retry; a stable Message-ID helps receivers identify it. Tickets expire from the app database after 90 days; mailbox retention is separate. Keep the `worker` container running on the server. Request validation, same-origin protection and per-IP/per-email limits apply to the public form. If SMTP is unconfigured, the form gives the direct support email instead of claiming success.
 
 HTML and the service worker revalidate on each load, hashed assets cache for a year, and Express compresses static text responses. Authenticated APIs remain `no-store`. Landing, app, settings, support and motion code load separately; fonts, logos and photos are served locally.

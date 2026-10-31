@@ -1,5 +1,6 @@
 .git
-.env*
+# Any depth: the server keeps its secrets in deploy/.env.
+**/.env*
 config.yaml
 .venv
 venv
