@@ -88,3 +88,17 @@ test('push text names the country and converts the price into the search’s cur
   assert.equal(pushPayload({ _id: 'a', title: 'x', source: 'ebay', currency: 'EUR' }, { price: '20', currency: 'GBP', marketplace: 'EBAY_GB' }, null).body, '£20 on eBay UK');
   assert.equal(pushPayload({ _id: 'a', title: 'x', source: 'vinted', currency: 'EUR' }, { price: '200', currency: 'PLN', marketplace: 'www.vinted.pl' }, rates).body, 'PLN\u00a0200 (≈ €47) on Vinted Poland');
 });
+
+test('the installed app checks in per kind of device, and only for its own account', async () => {
+  assert.deepEqual((await account.agent.get('/api/me')).body.user.apps, {});
+  assert.equal((await send(account.agent, 'post', '/app/opened', { platform: 'iphone' })).status, 204);
+  const apps = (await account.agent.get('/api/me')).body.user.apps;
+  assert.deepEqual(Object.keys(apps), ['iphone']);
+  assert.ok(Date.now() - Date.parse(apps.iphone) < 5000);
+  assert.equal((await send(account.agent, 'post', '/app/opened', { platform: 'android' })).status, 204);
+  assert.deepEqual(Object.keys((await account.agent.get('/api/me')).body.user.apps).sort(), ['android', 'iphone']);
+  for (const body of [{ platform: 'windows-phone' }, { platform: 'iphone', extra: true }, {}]) assert.equal((await send(account.agent, 'post', '/app/opened', body)).status, 400);
+  const other = await signup(env.app, 'app_other');
+  assert.deepEqual((await other.agent.get('/api/me')).body.user.apps, {});
+  assert.equal((await account.agent.post('/api/app/opened').send({ platform: 'ipad' })).status, 403);
+});

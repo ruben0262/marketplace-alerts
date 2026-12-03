@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { Settings, CircleHelp, LogOut, ChevronsUpDown } from 'lucide-react';
 import { ThemeControl } from './theme';
 import { useSession, displayName } from './session';
@@ -8,7 +8,7 @@ import { Avatar } from './ui';
 import { disablePush } from './push';
 
 export default function AccountMenu({ placement = 'up' }) {
-  const { user, setUser } = useSession(), navigate = useNavigate(), action = useAction();
+  const { user } = useSession(), action = useAction();
   const [open, setOpen] = useState(false), root = useRef(null), trigger = useRef(null), id = useId();
   const name = displayName(user);
   useEffect(() => {
@@ -19,11 +19,13 @@ export default function AccountMenu({ placement = 'up' }) {
     document.addEventListener('keydown', escape);
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape); };
   }, [open]);
-  // Signing out stops this device's notifications for the account.
+  // Signing out stops this device's notifications for the account. A fresh page load
+  // lands on the home page every time (clearing the user first raced the app's
+  // redirect to /login) and leaves nothing of the account in memory.
   const logout = () => action.run(async () => {
     await disablePush().catch(() => null);
     await api('/auth/logout', { method: 'POST' });
-    setUser(null); navigate('/');
+    window.location.assign('/');
   });
   return <div className={`account account-${placement}`} ref={root} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
     <button type="button" className="account-trigger" ref={trigger} aria-label="Account menu" aria-expanded={open} aria-controls={id} onClick={() => setOpen(value => !value)}>

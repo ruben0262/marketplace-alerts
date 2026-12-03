@@ -42,7 +42,7 @@ The signed-in app (`/app`), the account pages (`/login`, `/signup`, `/support`) 
 | 480–639px | Large phone | Same, with wider sideways cards (46% / 34%). |
 | < 640px | — | Dialogs become bottom sheets. At most two toasts show, under the header. |
 | 640–1023px | Tablet | Same navigation. Grids go to 3 columns, setting rows put the control on the right, and toasts sit top-right. |
-| ≥ 1024px | Desktop | A fixed 248px sidebar with nav, an install link and the account menu. The top bar and tab bar are hidden. Content column up to 1120px. Home shows 6 latest finds in a row and Finds has 4 columns. Two-column searches, an editor with a sticky summary, Settings with a section index. Toasts sit bottom-right. |
+| ≥ 1024px | Desktop | A fixed 248px sidebar with the logo, **Install the app** (only where the browser can install it), nav and the account menu. The top bar and tab bar are hidden. Content column up to 1120px. Home shows 6 latest finds in a row and Finds has 4 columns. Two-column searches, an editor with a sticky summary, Settings with a section index. Toasts sit bottom-right. |
 | ≥ 1280px | Wide | A 264px sidebar and more generous page padding. |
 
 The editor (`/app/searches/new` and `…/edit`) hides the tab bar on phones, so its Cancel / Start scouting buttons have the bottom of the screen to themselves.
@@ -61,6 +61,7 @@ The editor (`/app/searches/new` and `…/edit`) hides the tab bar on phones, so 
 | `EmptyState` | Lists | Icon, one sentence, one action. |
 | Toasts (`toast.jsx`) | Global | Success 4s, info 5s, warning 7s, error 8s. Same messages are merged, at most three show, and they pause under a mouse or focus. The theme-retry warning stays until acted on. Errors use `role="alert"`, the rest `role="status"`. |
 | `InstallSheet` | Phones | Once a fortnight: install (Android), Home Screen steps (iPhone), or turn on notifications (installed app). |
+| `GetAppButton` | Top bar, sidebar | In the browser until Scout is installed on this device: a tinted pill in the top bar (icon only under 360px), outlined in the sidebar where a tint marks the current page. Opens the browser's install prompt, or the iPhone or Android steps. |
 | `CountryPicker` | Editor | Three region switches (`role="checkbox"`, `aria-checked` true / false / mixed) over a 6 × 7 tile map of the 23 Vinted countries (`role="checkbox"` per tile, named after the country, in reading order). Selected tiles are orange with a check. The last country can't be cleared; an info toast says why. |
 | `EbaySitePicker` | Editor | Flag chips for the six eBay sites. At least one stays selected. |
 | `CurrencySelect`, `ConversionNote` | Editor | The budget's currency, and one line saying what the budget is in the other currencies the search meets, at today's rate. |
@@ -73,8 +74,8 @@ The editor (`/app/searches/new` and `…/edit`) hides the tab bar on phones, so 
 ```
 DESKTOP ≥1024                                   PHONE <640
 ┌────────────┬──────────────────────────────┐   ┌──────────────────────────┐
-│ ◉ scout.   │                              │   │ ◉ scout.         🔔⁵  (R) │ ← top bar
-│            │  Page title                  │   ├──────────────────────────┤
+│ ◉ scout.   │                              │   │ ◉ scout. [Get app] 🔔⁵ (R)│ ← top bar, [Get the app] in the browser
+│[⤓ Install ]│  Page title                  │   ├──────────────────────────┤
 │ ⌂ Home     │  One line of description     │   │ Page title               │
 │ ⌕ Searches │                              │   │ One line of description  │
 │ ▢ Finds    │  ┌────────────────────────┐  │   │                          │
@@ -82,7 +83,7 @@ DESKTOP ≥1024                                   PHONE <640
 │ ⏚ Connect. │  │                        │  │   │                          │
 │            │  └────────────────────────┘  │   │                          │
 │            │                ┌──────────┐  │   ├──────────────────────────┤
-│ ⤓ Install  │                │ ✓ Saved  │  │   │ ⌂    ⌕    [＋]   ▢    ⏚   │ ← tab bar
+│            │                │ ✓ Saved  │  │   │ ⌂    ⌕    [＋]   ▢    ⏚   │ ← tab bar
 │ (R) name ⇅ │                └──────────┘  │   │Home Search New Finds Conn│
 └────────────┴──────────────────────────────┘   └──────────────────────────┘
   account menu opens upward; toasts bottom-right   toasts drop in under the top bar

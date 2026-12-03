@@ -72,7 +72,8 @@ export function NotificationsProvider({ children }) {
   return <NotificationsContext.Provider value={{ data, error, refresh, markRead }}>{children}</NotificationsContext.Provider>;
 }
 
-export const openInstallHelp = () => window.dispatchEvent(new Event('scout-install-help'));
+// Opens the install steps: 'ios', 'android', or whichever suits this device.
+export const openInstallHelp = (mode = null) => window.dispatchEvent(new CustomEvent('scout-install-help', { detail: typeof mode === 'string' ? mode : null }));
 
 // "This device": whether new finds can reach the browser or phone in hand.
 function useTurnOnPush(device, action) {

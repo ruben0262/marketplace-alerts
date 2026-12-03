@@ -1,14 +1,13 @@
 import { lazy, Suspense, useState } from 'react';
 import { Routes, Route, Navigate, NavLink, Link, useLocation, useSearchParams } from 'react-router-dom';
 import { m } from 'framer-motion';
-import { House, Search, Plus, ShoppingBag, Bell, Plug, Check, BellRing, ChevronRight, Download, ArrowRight } from 'lucide-react';
+import { House, Search, Plus, ShoppingBag, Bell, Plug, Check, BellRing, ChevronRight, ArrowRight } from 'lucide-react';
 import { useSession, displayName } from './session';
 import { api, useResource, useAction } from './api';
 import { BrandLogo, Logo, Loading, LoadError, PageHeader, SectionHeader, EmptyState, MatchCard, Segmented, Status, relative, fade } from './ui';
 import { Searches, SearchEditor, searchHealth } from './searches';
 import Alerts, { NotificationsProvider, useNotifications, openInstallHelp } from './notifications';
-import { InstallSheet } from './install';
-import { useInstall } from './pwa';
+import { InstallSheet, GetAppButton, useAppPresence } from './install';
 import { usePushDevice } from './push';
 import AccountMenu from './account-menu';
 
@@ -30,30 +29,27 @@ export default function AppPages() {
   return <NotificationsProvider><Workspace /></NotificationsProvider>;
 }
 
-function InstallLink() {
-  const install = useInstall();
-  if (!install.canPrompt || install.standalone) return null;
-  return <button type="button" className="side-install" onClick={() => install.prompt()}><Download size={18} /> Install the Scout app</button>;
-}
-
 function Workspace() {
   const location = useLocation(), notifications = useNotifications();
   const unread = notifications.data?.unreadCount || 0;
   const editing = /^\/app\/searches\/(new|[^/]+\/edit)$/.test(location.pathname);
+  useAppPresence();
   return <div className={`shell ${editing ? 'is-editing' : ''}`}>
     <aside className="sidebar">
       <Logo />
+      <GetAppButton placement="side" />
       <nav aria-label="App navigation" className="side-nav">
         {navigation.map(item => <NavLink key={item.to} to={item.to} end={item.end}>
           <item.icon size={20} aria-hidden="true" /><span>{item.label}</span>
           {item.unread && unread > 0 && <span className="count" aria-label={`${unread} unread`}>{count(unread)}</span>}
         </NavLink>)}
       </nav>
-      <div className="sidebar-foot"><InstallLink /><AccountMenu placement="up" /></div>
+      <div className="sidebar-foot"><AccountMenu placement="up" /></div>
     </aside>
     <header className="topbar">
       <Logo />
       <div className="topbar-actions">
+        <GetAppButton />
         <NavLink to="/app/notifications" className="icon-button bell" aria-label={unread ? `Alerts, ${unread} unread` : 'Alerts'}><Bell size={22} aria-hidden="true" />{unread > 0 && <span className="count" aria-hidden="true">{count(unread)}</span>}</NavLink>
         <AccountMenu placement="down" />
       </div>

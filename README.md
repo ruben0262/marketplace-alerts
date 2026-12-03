@@ -131,6 +131,8 @@ Saves, errors and status messages all appear in one place: bottom-right on deskt
 
 **Phone and browser notifications.** In **Settings → Notifications**, **Turn on notifications** asks the browser for permission and subscribes this device to Web Push, so new finds arrive even when Scout is closed. Each notification shows the price, marketplace, search and photo, and opens the listing. **Send a test** checks the device; **Turn off** removes it. Logging out also removes the device. Push needs HTTPS (localhost is fine for development). On iPhone and iPad, notifications work only after **Share → Add to Home Screen**. Phone users see a one-time invitation to install Scout: the browser's install prompt on Android, and the Home Screen steps on iPhone. Without push, notifications still appear while Scout is open.
 
+**Get the app.** In the browser, the top bar shows **Get the app** (the sidebar shows **Install the app** on computers) until Scout is installed on that device. On Android, Chrome, Edge and Samsung Internet tell Scout whether the app is installed, so the button goes as soon as it is installed and returns as soon as it is removed; one tap opens the browser's install prompt. Other Android browsers get the menu steps. iPhone and iPad give websites no way to see Home Screen apps, so the installed app checks in with the account whenever it opens. Safari on the same kind of device then hides the button, and shows it again once the app hasn't opened for 14 days, since it may have been deleted. Computers only see the button where the browser can install apps.
+
 The server creates a VAPID key pair on first use and stores it encrypted in MongoDB, shared by the web and worker containers. To pin your own keys instead, set `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` (generate them with `npx web-push generate-vapid-keys`), and optionally `VAPID_SUBJECT` (a `mailto:` or `https:` contact). Changing keys later means each device has to turn notifications on again.
 
 The **Alerts** page keeps new finds and unread state in your account. **Phone and browser notifications** in Settings turns push off for every device at once. **Telegram and email alerts** pauses external delivery while the Alerts page keeps updating. A quiet first scan fills Finds without alerting by default. Choose **Include existing matches in my first alerts** on a search to change that behavior.
@@ -200,7 +202,7 @@ Never point ordinary automated tests at your production database. External deliv
 | `server/app.js` | Validated HTTP API, cookie sessions, CSRF protection and rate limiting |
 | `server/worker.js` | Search scheduling, MongoDB leases and notification retries, including Web Push |
 | `server/push.js` | VAPID keys, push-service allowlist, subscription validation and push payloads |
-| `public/sw.js`, `public/manifest.webmanifest` | Service worker for push and notification clicks; installable app manifest |
+| `public/sw.js`, `public/manifest.webmanifest`, `public/offline.html` | Service worker for push, notification clicks and the offline page; installable app manifest |
 | `server/integrations.js` | Bounded Python bridge and Telegram transport |
 | `server/mailer.js` | SMTP delivery, verification/reset emails and product alert formatting |
 | `server/logger.js` | Allowlisted operational events, stdout and bounded rotating files |

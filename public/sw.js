@@ -1,7 +1,27 @@
 // Scout service worker: makes the app installable and shows push notifications
-// for new finds. It does not cache pages or API responses.
-self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
+// for new finds. It keeps one small offline page and caches nothing else.
+const OFFLINE_CACHE = 'scout-offline-v1';
+const OFFLINE_PAGE = '/offline.html';
+
+self.addEventListener('install', event => {
+  self.skipWaiting();
+  event.waitUntil(caches.open(OFFLINE_CACHE).then(cache => cache.addAll([OFFLINE_PAGE, '/icons/icon-192.png'])).catch(() => null));
+});
+self.addEventListener('activate', event => event.waitUntil((async () => {
+  for (const name of await caches.keys()) if (name.startsWith('scout-') && name !== OFFLINE_CACHE) await caches.delete(name);
+  await self.registration.navigationPreload?.enable().catch(() => null);
+  await self.clients.claim();
+})()));
+
+// Pages load from the network as usual. Only when it can't be reached does Scout
+// show its offline page. Chrome also needs this before it offers to install the app.
+self.addEventListener('fetch', event => {
+  if (event.request.mode !== 'navigate') return;
+  event.respondWith((async () => {
+    try { return (await event.preloadResponse) || await fetch(event.request); }
+    catch { return (await caches.match(OFFLINE_PAGE)) || Response.error(); }
+  })());
+});
 
 self.addEventListener('push', event => {
   let data = {};

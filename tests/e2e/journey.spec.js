@@ -1,14 +1,36 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, devices } from '@playwright/test';
 
 const password = 'BrowserPassword123!';
 const pushKeys = { p256dh: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM', auth: 'tBHItJI5svbpez7KI4CCXg' };
 
 // Tests share a local fixture, but each starts with an independent rate-limit window.
 // The phone install invitation is covered by its own test; elsewhere it is already dismissed.
+// Chromium's own install offer is held back, so an emulated iPhone behaves like Safari;
+// tests that need the offer dispatch it themselves with offerInstall().
 test.beforeEach(async ({ page, request }, testInfo) => {
   await request.post('/__test/reset-rate-limits');
+  await page.addInitScript(() => window.addEventListener('beforeinstallprompt', event => { if (event.isTrusted) event.stopImmediatePropagation(); }, true));
   if (!testInfo.tags.includes('@install-prompt')) await page.addInitScript(() => localStorage.setItem('scout-install-dismissed', String(Date.now())));
 });
+
+// What Chrome, Edge and Samsung Internet do while Scout is not installed on the device.
+const offerInstall = page => page.evaluate(() => {
+  const event = new Event('beforeinstallprompt', { cancelable: true });
+  event.prompt = async () => { window.installPrompts = (window.installPrompts || 0) + 1; };
+  event.userChoice = Promise.resolve({ outcome: 'accepted', platform: 'web' });
+  window.dispatchEvent(event);
+});
+// Scout opened from the Home Screen: Safari marks installed web apps with navigator.standalone.
+async function openInstalledApp(page) {
+  const app = await page.context().newPage();
+  await app.addInitScript(() => Object.defineProperty(Navigator.prototype, 'standalone', { get: () => true, configurable: true }));
+  const checkIn = app.waitForResponse(response => response.url().endsWith('/api/app/opened'));
+  await app.goto('/app');
+  expect((await checkIn).status()).toBe(204);
+  await expect(app.getByRole('heading', { level: 1 })).toBeVisible();
+  await expect(app.getByRole('button', { name: /^(Get|Install) the app$/ })).toHaveCount(0);
+  await app.close();
+}
 
 async function register(page, testInfo) {
   const username = `browser_${testInfo.project.name}_${Date.now().toString(36)}`, email = `${username}@example.com`;
@@ -554,12 +576,23 @@ for (const permission of ['denied', 'default', 'granted', 'blocked', 'error']) {
   });
 }
 
-test('phone users are invited once to install Scout, and desktop users are not', { tag: '@install-prompt' }, async ({ page }, testInfo) => {
+test('phone users are invited once to install Scout; computers only get the browser’s own install', { tag: '@install-prompt' }, async ({ page }, testInfo) => {
   await register(page, testInfo);
   const invitation = page.getByRole('dialog', { name: 'Get Scout on your iPhone' });
   if (!testInfo.project.use.isMobile) {
     await page.waitForTimeout(4500);
     await expect(page.getByRole('dialog')).toHaveCount(0);
+    const install = page.getByRole('complementary').getByRole('button', { name: 'Install the app' });
+    await expect(install).toHaveCount(0);
+    await offerInstall(page);
+    await expect(install).toBeVisible();
+    await expect(install).toHaveCSS('opacity', '1');
+    await page.screenshot({ path: `test-results/install-sidebar-${testInfo.project.name}.png`, clip: { x: 0, y: 0, width: 300, height: 360 }, animations: 'disabled' });
+    await install.click();
+    await expect.poll(() => page.evaluate(() => window.installPrompts)).toBe(1);
+    await expect(toast(page, 'Scout is installed. Open it from your apps.')).toBeVisible();
+    await page.evaluate(() => window.dispatchEvent(new Event('appinstalled')));
+    await expect(install).toHaveCount(0);
     return;
   }
   await expect(invitation).toBeVisible({ timeout: 8000 });
@@ -570,6 +603,71 @@ test('phone users are invited once to install Scout, and desktop users are not',
   await page.reload();
   await page.waitForTimeout(4500);
   await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('on iPhone, Get the app stays in the browser until Scout opens from the Home Screen, and returns if the app seems removed', async ({ page }, testInfo) => {
+  test.skip(!testInfo.project.use.isMobile, 'iPhone only');
+  const { username } = await register(page, testInfo);
+  const getApp = page.getByRole('banner').getByRole('button', { name: 'Get the app' });
+  await expect(getApp).toBeVisible();
+  await page.screenshot({ path: `test-results/get-app-${testInfo.project.name}.png`, animations: 'disabled' });
+  await getApp.click();
+  const sheet = page.getByRole('dialog', { name: 'Get Scout on your iPhone' });
+  await expect(sheet).toContainText('Add to Home Screen');
+  await expect(sheet).toContainText('Already on your Home Screen?');
+  await page.screenshot({ path: `test-results/get-app-sheet-${testInfo.project.name}.png`, animations: 'disabled' });
+  await sheet.getByRole('button', { name: 'Got it', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+
+  // The smallest phones keep the button as an icon, and nothing spills sideways.
+  await page.setViewportSize({ width: 320, height: 640 });
+  await expect(getApp).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.screenshot({ path: `test-results/get-app-320-${testInfo.project.name}.png`, clip: { x: 0, y: 0, width: 320, height: 120 }, animations: 'disabled' });
+  await page.setViewportSize({ width: 390, height: 664 });
+
+  await openInstalledApp(page);
+  await page.reload();
+  await expect(home(page, username)).toBeVisible();
+  await expect(getApp).toHaveCount(0);
+
+  // Safari can't see Home Screen apps. Two weeks without Scout opening suggests it was deleted.
+  await page.clock.setFixedTime(Date.now() + 15 * 86400000);
+  await page.reload();
+  await expect(getApp).toBeVisible();
+});
+
+test.describe('on Android', () => {
+  const { userAgent, viewport, deviceScaleFactor, isMobile, hasTouch } = devices['Pixel 7'];
+  test.use({ userAgent, viewport, deviceScaleFactor, isMobile, hasTouch });
+  test('Get the app installs in one tap where the browser offers it, shows menu steps where it doesn’t, and returns once the app is removed', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop', 'One Android run is enough');
+    const { username } = await register(page, testInfo);
+    const getApp = page.getByRole('banner').getByRole('button', { name: 'Get the app' });
+    // A browser without its own install offer, such as Firefox: show the menu steps.
+    await getApp.click();
+    const sheet = page.getByRole('dialog', { name: 'Get Scout on your phone' });
+    await expect(sheet).toContainText('Install app or Add to Home screen');
+    await sheet.getByRole('button', { name: 'Got it', exact: true }).click();
+
+    // Chrome offers to install: one tap opens its prompt, and the button goes once installed.
+    await offerInstall(page);
+    await getApp.click();
+    await expect.poll(() => page.evaluate(() => window.installPrompts)).toBe(1);
+    await expect(toast(page, 'Scout is installed')).toBeVisible();
+    await page.evaluate(() => window.dispatchEvent(new Event('appinstalled')));
+    await expect(getApp).toHaveCount(0);
+
+    // While installed, Chrome stays quiet and the app has checked in.
+    await openInstalledApp(page);
+    await page.reload();
+    await expect(home(page, username)).toBeVisible();
+    await expect(getApp).toHaveCount(0);
+
+    // Uninstalled: Chrome offers to install again, and the button is back at once.
+    await offerInstall(page);
+    await expect(getApp).toBeVisible();
+  });
 });
 
 test('account menu changes theme quietly, persists it, supports keyboard dismissal and opens settings and support', async ({ page }, testInfo) => {

@@ -6,6 +6,15 @@ All notable changes to this project are documented here. This project follows [K
 
 ### Added
 
+- **Get the app** in the top bar on phones and tablets (and **Install the app** at the top of
+  the sidebar on computers), shown in the browser until Scout is installed on that device.
+  Where the browser can install apps (Chrome, Edge, Samsung Internet) one tap opens its install
+  prompt; on iPhone, iPad and other Android browsers it opens the steps. It disappears once
+  installed and comes back if the app is removed. iPhone and iPad can't tell a website about Home
+  Screen apps, so the installed app checks in with the account when it opens
+  (`POST /api/app/opened`), and the browser offers it again after 14 days without one.
+- A small offline page, kept by the service worker for page loads that can't reach the server.
+  Chrome needs this before it offers to install the app on Android.
 - Several items in one search: separate them with commas (up to five). Each is searched
   separately and a listing is reported once.
 - Vinted in 23 countries, grouped into the UK, Western Europe and Eastern Europe. Each search

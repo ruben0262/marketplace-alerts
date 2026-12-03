@@ -20,7 +20,8 @@ export async function setup(overrides = {}) {
   const secretVault = vault(randomBytes(32).toString('hex'));
   const app = await createApp({ db, vault: secretVault, clientDirectory: process.env.SCOUT_TEST_DIST || 'dist', ...overrides });
   return { db, vault: secretVault, app, async close() {
-    try { await client.close(); await mongo.stop(); }
+    // Stop mongod but remove its folder here, which works even if it already exited.
+    try { await client.close(); await mongo.stop({ doCleanup: false }); }
     finally { if (tmpDir) await rm(tmpDir, { recursive: true, force: true }); }
   } };
 }

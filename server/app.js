@@ -7,7 +7,7 @@ import { ObjectId } from 'mongodb';
 import { z } from 'zod';
 import { resolve } from 'node:path';
 import { hashPassword, verifyPassword, token, digest } from './security.js';
-import { defaults, username, password, searchSchema, settingsSchema, credentialsSchema, publicUser, publicSearch, regions, botSchema, email, searchMarkets } from './schema.js';
+import { defaults, username, password, searchSchema, settingsSchema, credentialsSchema, publicUser, publicSearch, regions, botSchema, email, searchMarkets, appPlatforms } from './schema.js';
 import { createRates } from './rates.js';
 import { decryptSecrets, scanMarketplace, telegram } from './integrations.js';
 import { isSameOriginRequest } from './origins.js';
@@ -458,6 +458,14 @@ export async function createApp({ db, vault, appUrl = 'http://localhost:5173', s
     if (!result.targets) throw failure(404, 'Turn on notifications on this device first.');
     if (!result.delivered) throw failure(502, 'The push service did not accept the test. Try again in a moment.');
     res.json({ ...result, message: result.delivered === 1 ? 'Test notification sent.' : `Test notification sent to ${result.delivered} devices.` });
+  });
+  // The installed app checks in when it opens, so a browser on the same kind of
+  // device stops suggesting it. iPhone and iPad can't tell a website this any other way.
+  app.post('/api/app/opened', async (req, res) => {
+    const { platform } = z.object({ platform: z.enum(appPlatforms) }).strict().parse(req.body);
+    await limit(`app-opened:${req.user._id}`, 30);
+    await users.updateOne({ _id: req.user._id }, { $set: { [`apps.${platform}`]: new Date() } });
+    res.status(204).end();
   });
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found.' }));
   app.use(compression());

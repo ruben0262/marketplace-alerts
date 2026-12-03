@@ -61,6 +61,8 @@ export function searchMarkets(search, settings = {}) {
   return { vintedRegions, ebayRegions: ebayRegionsValue, currency: search.currency || defaultCurrency(vintedRegions, ebayRegionsValue, search.sources || ['vinted']) };
 }
 
+// Where the account's installed app was last opened, by kind of device.
+export const appPlatforms = ['iphone', 'ipad', 'android', 'desktop'];
 export function publicUser(user) {
   const bots = user.telegramBots || [];
   return { id: user._id.toString(), username: user.username, createdAt: user.createdAt,
@@ -69,6 +71,7 @@ export function publicUser(user) {
     configured: { ...Object.fromEntries(secretNames.map(key => [key, !!user.secrets?.[key]])), telegramBotToken: !!bots[0]?.botToken, telegramChatId: !!bots[0]?.chatId },
     connections: { ...user.connections, telegram: bots.find(bot => bot.connection?.ok)?.connection || bots[0]?.connection || { ok: false } },
     telegramBots: bots.map(publicBot), recoveryTelegramBotId: user.recoveryTelegramBotId || null,
+    apps: Object.fromEntries(appPlatforms.filter(platform => user.apps?.[platform]).map(platform => [platform, user.apps[platform]])),
   };
 }
 export const publicSearch = ({ userId, lockToken, lockUntil, knownProductIds, ...search }) => ({ ...search, ...searchMarkets(search), telegramBotIds: search.telegramBotIds || [], emailAlerts: !!search.emailAlerts, inAppNotifications: search.inAppNotifications !== false, _id: search._id.toString() });

@@ -638,8 +638,17 @@ body:has(.topbar) .toaster{top:calc(var(--safe-top) + 68px)}
 .install-steps{display:grid;gap:12px;margin:18px 0 0;padding:0;list-style:none}
 .install-steps li{display:flex;align-items:center;gap:12px;font-size:15px}
 .install-step-icon{display:grid;place-items:center;flex-shrink:0;width:40px;height:40px;border-radius:12px;background:var(--surface-2);color:var(--accent-text)}
-.side-install{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;padding:0 12px;border:0;border-radius:12px;background:var(--surface-2);color:var(--ink);font-size:14px;font-weight:600}
-.side-install:hover{background:var(--surface-3)}
+.sheet .dialog-body>p.sheet-note{margin:18px 0 0;color:var(--ink-3);font-size:14px}
+/* "Get the app": in the browser only, until Scout is installed on this device */
+.get-app{display:inline-flex;align-items:center;gap:6px;height:36px;margin-right:6px;padding:0 14px 0 11px;border:0;border-radius:999px;background:var(--accent-soft);color:var(--accent-text);font-size:14px;font-weight:650;white-space:nowrap}
+.get-app:hover{background:color-mix(in srgb,var(--accent) 14%,var(--accent-soft))}
+/* Outlined in the sidebar, where a filled tint marks the current page */
+.side-install{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;margin:-14px 0 18px;padding:0 12px;border:1px solid color-mix(in srgb,var(--accent) 35%,transparent);border-radius:12px;background:var(--surface);color:var(--accent-text);font-size:15px;font-weight:650}
+.side-install:hover{background:var(--accent-soft)}
+@media(max-width:359px){
+  .get-app{width:40px;margin-right:2px;padding:0;justify-content:center}
+  .get-app span{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+}
 
 /* Larger phones */
 @media(min-width:480px){
