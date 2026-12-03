@@ -12,13 +12,15 @@ import { decryptSecrets, scanMarketplace, telegram } from './integrations.js';
 import { isSameOriginRequest } from './origins.js';
 import { migrateTelegramAccounts, migrateTelegramUser, telegramMigration, newBot, findBot, botSecrets, publicBot } from './telegram-bots.js';
 import { cancelDeliveries } from './deliveries.js';
+import { pushKeys, createPushSender, subscriptionSchema, MAX_SUBSCRIPTIONS } from './push.js';
 
 const failure = (status, message) => Object.assign(new Error(message), { status });
 const objectId = id => { if (!/^[a-f\d]{24}$/i.test(id)) throw failure(404, 'Not found.'); return new ObjectId(id); };
 const SESSION_AGE = 7 * 86400000;
 
-export async function createApp({ db, vault, appUrl = 'http://localhost:5173', secureCookies = false, trustProxy = false, scan = scanMarketplace, sendTelegram = telegram, clientDirectory = 'dist', sendEmail = null, logger = { info() {}, warn() {}, error() {} } }) {
+export async function createApp({ db, vault, appUrl = 'http://localhost:5173', secureCookies = false, trustProxy = false, scan = scanMarketplace, sendTelegram = telegram, clientDirectory = 'dist', sendEmail = null, sendPush, logger = { info() {}, warn() {}, error() {} } }) {
   await migrateTelegramAccounts(db);
+  const push = createPushSender({ db, vault, ...(sendPush && { send: sendPush }) });
   const app = express();
   app.disable('x-powered-by');
   if (trustProxy) app.set('trust proxy', 1);
@@ -390,18 +392,57 @@ export async function createApp({ db, vault, appUrl = 'http://localhost:5173', s
     if (input.before) filter._id = { $lt: objectId(input.before) };
     if (input.unread === 'true') filter.readAt = null;
     const [rows, unreadCount] = await Promise.all([
-      db.collection('notifications').find(filter, { projection: { userId: 0, matchId: 0 } }).sort({ _id: -1 }).limit(input.limit + 1).toArray(),
+      db.collection('notifications').find(filter, { projection: { userId: 0, pushState: 0, pushRetryAt: 0, pushAttempts: 0, lockToken: 0, lockUntil: 0 } }).sort({ _id: -1 }).limit(input.limit + 1).toArray(),
       db.collection('notifications').countDocuments({ userId: req.user._id, readAt: null }),
     ]);
     const more = rows.length > input.limit;
     if (more) rows.pop();
-    res.json({ notifications: rows, nextCursor: more ? rows.at(-1)._id.toString() : null, unreadCount });
+    // Each alert carries its listing's photo and price so the feed reads at a glance.
+    const listings = new Map((await matches.find({ _id: { $in: rows.map(row => row.matchId).filter(Boolean) }, userId: req.user._id }, { projection: { image: 1, price: 1, currency: 1 } }).toArray()).map(match => [match._id.toString(), match]));
+    const notifications = rows.map(({ matchId, ...row }) => {
+      const listing = matchId && listings.get(matchId.toString());
+      return { ...row, ...(listing && { image: listing.image || null, price: listing.price ?? null, currency: listing.currency || '' }) };
+    });
+    res.json({ notifications, nextCursor: more ? rows.at(-1)._id.toString() : null, unreadCount });
   });
   app.post('/api/notifications/read', async (req, res) => {
     const input = z.union([z.object({ all: z.literal(true) }).strict(), z.object({ ids: z.array(z.string().regex(/^[a-f\d]{24}$/i)).min(1).max(100) }).strict()]).parse(req.body);
     const filter = { userId: req.user._id, readAt: null, ...(!input.all && { _id: { $in: input.ids.map(objectId) } }) };
     await db.collection('notifications').updateMany(filter, { $set: { readAt: new Date() } });
     res.json({ unreadCount: await db.collection('notifications').countDocuments({ userId: req.user._id, readAt: null }) });
+  });
+  // Phone and desktop push notifications for this browser.
+  const pushSubscriptions = db.collection('pushSubscriptions');
+  app.get('/api/push', async (req, res) => {
+    const { publicKey } = await pushKeys(db, vault);
+    res.json({ publicKey, devices: await pushSubscriptions.countDocuments({ userId: req.user._id }) });
+  });
+  app.post('/api/push/subscriptions', async (req, res) => {
+    const input = subscriptionSchema.parse(req.body);
+    await limit(`push:${req.user._id}`, 30);
+    // Re-subscribing from the same browser replaces its entry, even across accounts.
+    await pushSubscriptions.deleteOne({ endpoint: input.endpoint, userId: { $ne: req.user._id } });
+    const existing = await pushSubscriptions.findOne({ userId: req.user._id, endpoint: input.endpoint });
+    if (!existing && await pushSubscriptions.countDocuments({ userId: req.user._id }) >= MAX_SUBSCRIPTIONS) throw failure(409, `You can receive notifications on up to ${MAX_SUBSCRIPTIONS} devices. Turn them off on a device you no longer use.`);
+    await pushSubscriptions.updateOne({ userId: req.user._id, endpoint: input.endpoint }, {
+      $set: { keys: vault.seal(JSON.stringify(input.keys)), device: input.device || 'This device', updatedAt: new Date() },
+      $setOnInsert: { createdAt: new Date() }, $unset: { lastError: '' },
+    }, { upsert: true });
+    let user = req.user;
+    if (!user.settings?.browserNotifications) user = await users.findOneAndUpdate({ _id: user._id }, { $set: { 'settings.browserNotifications': true } }, { returnDocument: 'after' });
+    res.status(201).json({ devices: await pushSubscriptions.countDocuments({ userId: req.user._id }), user: safeUser(user) });
+  });
+  app.delete('/api/push/subscriptions', async (req, res) => {
+    const { endpoint } = z.object({ endpoint: z.string().max(1024) }).strict().parse(req.body);
+    await pushSubscriptions.deleteOne({ userId: req.user._id, endpoint });
+    res.json({ devices: await pushSubscriptions.countDocuments({ userId: req.user._id }) });
+  });
+  app.post('/api/push/test', async (req, res) => {
+    await limit(`push-test:${req.user._id}`, 5, 60000);
+    const result = await push.deliver(req.user._id, { title: 'Scout is set up on this device', body: 'New finds will show up here, even when Scout is closed.', tag: 'scout-test', url: '/app' }, 600);
+    if (!result.targets) throw failure(404, 'Turn on notifications on this device first.');
+    if (!result.delivered) throw failure(502, 'The push service did not accept the test. Try again in a moment.');
+    res.json({ ...result, message: result.delivered === 1 ? 'Test notification sent.' : `Test notification sent to ${result.delivered} devices.` });
   });
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found.' }));
   app.use(compression());

@@ -4,7 +4,7 @@ import { AnimatePresence, m, useInView, useReducedMotion } from 'framer-motion';
 import { ArrowUpRight, ArrowRight, Check, ChevronDown, Pause, RotateCcw, Send } from 'lucide-react';
 import { Logo, BrandLogo } from './ui';
 import { ThemeControl } from './theme';
-import { useSession } from './main';
+import { useSession } from './session';
 import './landing.css';
 
 const steps = [

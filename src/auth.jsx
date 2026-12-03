@@ -1,23 +1,35 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { m } from 'framer-motion';
-import { ArrowLeft, ArrowUpRight, Radar, Check } from 'lucide-react';
 import { api, useAction } from './api';
-import { useSession } from './main';
+import { useSession } from './session';
 import { ThemeControl } from './theme';
-import { Logo, Field, Notice, Submit, RecoveryKey, fade } from './ui';
+import { Logo, Field, Submit, RecoveryKey, fade } from './ui';
+
+function AuthArt() {
+  return <aside className="auth-art" aria-hidden="true">
+    <div className="auth-collage">
+      <img className="auth-photo auth-photo-1" src="/landing/leather-jacket.webp" alt="" />
+      <img className="auth-photo auth-photo-2" src="/landing/film-camera.webp" alt="" />
+      <img className="auth-photo auth-photo-3" src="/landing/sneakers.webp" alt="" />
+      <div className="auth-notice"><img src="/icons/icon-192.png" alt="" width="36" height="36" /><div><span>Scout<small>now</small></span><strong>35mm film camera</strong><p>£85 on Vinted for Camera hunt</p></div></div>
+    </div>
+    <p className="auth-tagline">Save a search once. Hear about new listings on Vinted and eBay as they appear.</p>
+  </aside>;
+}
 
 export default function Auth({ mode }) { return <AuthForm key={mode} mode={mode} />; }
 function AuthForm({ mode }) {
   const navigate = useNavigate(), { user, setUser, refresh } = useSession();
   const action = useAction();
-  const [recovery, setRecovery] = useState(''), [useKey, setUseKey] = useState(false), [verified, setVerified] = useState(false);
+  const [recovery, setRecovery] = useState(''), [useKey, setUseKey] = useState(false), [verified, setVerified] = useState(false), [sent, setSent] = useState('');
   const [linkToken] = useState(() => ['reset-password', 'verify-email'].includes(mode) ? window.location.hash.slice(1) : '');
   const signup = mode === 'signup', login = mode === 'login', forgot = mode === 'forgot-password', verify = mode === 'verify-email';
-  const title = verify ? verified ? 'Email verified.' : 'One last step.' : signup ? 'Your next find starts here.' : login ? 'Welcome back, scout.' : 'Let’s get you back in.';
+  const title = verify ? verified ? 'Email verified.' : 'Verify your email' : signup ? 'Create your account' : login ? 'Welcome back' : 'Reset your password';
+  const intro = verify ? verified ? 'You can now turn on email alerts for any search.' : 'Confirm your email address to get new finds in your inbox.' : signup ? 'Free to use. Set up your first search in a minute.' : login ? 'Log in to see what Scout found for you.' : useKey || mode === 'reset-password' ? 'Choose a new password.' : 'We’ll send a reset link to your email or private Telegram chat.';
   const submit = e => {
     e.preventDefault(); const form = Object.fromEntries(new FormData(e.currentTarget));
-    action.run(async setMessage => {
+    action.run(async notify => {
       if (verify) {
         await api('/auth/verify-email', { method: 'POST', body: { token: linkToken } });
         setVerified(true); window.history.replaceState(null, '', '/verify-email');
@@ -35,19 +47,31 @@ function AuthForm({ mode }) {
       const result = await api(endpoint, { method: 'POST', body: form });
       if (result.user) setUser(result.user);
       if (result.recoveryKey) { setRecovery(result.recoveryKey); if (linkToken) window.history.replaceState(null, '', '/reset-password'); }
-      else if (result.message) setMessage(result.message);
+      else if (result.message) { setSent(result.message); notify(result.message); }
       else navigate('/app');
     });
   };
-  return <div className="auth-layout"><aside className="auth-aside"><Logo /><div><span className="eyebrow">YOUR PERSONAL MARKETPLACE LOOKOUT</span><h2>Good things<br />come to those<br />who <em>scout.</em></h2><p>Save your searches.<br />Let the right finds come to you.</p><div className="auth-orbit"><Radar size={110} strokeWidth={.65} /></div></div><span className="auth-aside-bottom"><Check size={15} /> Vinted ready. eBay when you are.</span></aside><main id="main" tabIndex={-1} className="auth-main"><div className="auth-top"><Link className="back-link" to="/"><ArrowLeft size={17} /> Back to Scout</Link><ThemeControl /></div><m.div {...fade} className="auth-card">{recovery ? <RecoveryKey value={recovery} onDone={() => navigate('/app')} /> : <><span className="eyebrow">{verify ? 'YOUR EMAIL, CONFIRMED' : signup ? 'MAKE YOURSELF AT HOME' : login ? 'YOUR LOOKOUT IS WAITING' : 'ACCOUNT RECOVERY'}</span><h1>{title}</h1><p>{verify ? verified ? 'You can now choose email alerts for any of your searches.' : 'Confirm your email to have new finds delivered to your inbox.' : signup ? 'A small setup for a lot less searching.' : login ? 'Log in to see what’s on your radar.' : 'Get a reset link by email, or use your saved recovery key. Accounts without email can use a private Telegram recovery bot.'}</p>
-    {verified ? <Link className="button primary" to={user ? '/app/settings' : '/login'}>{user ? 'Back to your account' : 'Log in'}</Link> : <form onSubmit={submit}>
-      {signup ? <Field label="Email" name="email" type="email" autoComplete="email" required maxLength={254} placeholder="you@example.com" /> : !linkToken && !verify && <Field label="Email or username" name="identifier" autoComplete="username" required maxLength={254} placeholder="you@example.com" />}
-      {(useKey || (mode === 'reset-password' && !linkToken)) && <Field label="Recovery key" name="recoveryKey" required autoComplete="off" placeholder="Paste your saved recovery key" />}
-      {!verify && (!forgot || useKey) && <Field label={login || signup ? 'Password' : 'New password'} name="password" type="password" required minLength={login ? 1 : 10} maxLength={128} autoComplete={login ? 'current-password' : 'new-password'} placeholder={login ? 'Your password' : 'At least 10 characters'} />}
-      {(signup || useKey || mode === 'reset-password') && <Field label="Confirm password" name="confirmPassword" type="password" required minLength={10} autoComplete="new-password" placeholder="One more time" />}
-      {login && <Link className="forgot-link" to="/forgot-password">Forgot your password?</Link>}
-      {verify && !linkToken && <p role="alert">Open the complete link from your verification email. You can request a new one in account settings.</p>}
-      <Notice {...action} /><Submit busy={action.busy} disabled={action.busy || (verify && !linkToken)}>{verify ? 'Verify email' : signup ? 'Create your account' : login ? 'Log in' : forgot && !useKey ? 'Send reset link' : 'Reset password'}<ArrowUpRight size={17} /></Submit>
-    </form>}
-    {forgot && <button className="text-link recovery-toggle" onClick={() => setUseKey(v => !v)}>{useKey ? 'Send a reset link instead' : 'Use my recovery key instead'}</button>}<div className="auth-support"><Link to="/support">Need help? Contact support</Link></div><div className="auth-bottom">{signup ? <>Already have an account? <Link to="/login">Log in</Link></> : login ? <>New around here? <Link to="/signup">Create an account</Link></> : !verified && <Link to="/login">Back to log in</Link>}</div>{signup && <p className="privacy-note">Your searches and connections are private. Verify your email to turn on email alerts. We’ll also give you a recovery key to keep.</p>}</>}</m.div></main></div>;
+  return <div className="auth">
+    <AuthArt />
+    <main id="main" tabIndex={-1} className="auth-main">
+      <div className="auth-top"><Logo /><ThemeControl /></div>
+      <m.div {...fade} className="auth-card">{recovery ? <RecoveryKey value={recovery} onDone={() => navigate('/app')} /> : <>
+        <h1>{title}</h1>
+        <p className="auth-intro">{sent && forgot && !useKey ? 'Check your inbox and Telegram for the reset link. It expires soon.' : intro}</p>
+        {verified ? <Link className="button primary block" to={user ? '/app/settings' : '/login'}>{user ? 'Back to Settings' : 'Log in'}</Link> : <form onSubmit={submit}>
+          {signup ? <Field label="Email" name="email" type="email" autoComplete="email" required maxLength={254} placeholder="you@example.com" /> : !linkToken && !verify && <Field label="Email or username" name="identifier" autoComplete="username" required maxLength={254} placeholder="you@example.com" />}
+          {(useKey || (mode === 'reset-password' && !linkToken)) && <Field label="Recovery key" name="recoveryKey" required autoComplete="off" placeholder="Paste your saved recovery key" />}
+          {!verify && (!forgot || useKey) && <Field label={login || signup ? 'Password' : 'New password'} name="password" type="password" required minLength={login ? 1 : 10} maxLength={128} autoComplete={login ? 'current-password' : 'new-password'} placeholder={login ? 'Your password' : 'At least 10 characters'} />}
+          {(signup || useKey || mode === 'reset-password') && <Field label="Confirm password" name="confirmPassword" type="password" required minLength={10} autoComplete="new-password" placeholder="Type it again" />}
+          {login && <Link className="forgot-link" to="/forgot-password">Forgot password?</Link>}
+          {verify && !linkToken && <p className="field-note" role="alert">Open the full link from your verification email. You can request a new one in Settings.</p>}
+          <Submit className="primary block" busy={action.busy} disabled={action.busy || (verify && !linkToken)}>{verify ? 'Verify email' : signup ? 'Create your account' : login ? 'Log in' : forgot && !useKey ? 'Send reset link' : 'Reset password'}</Submit>
+        </form>}
+        {forgot && <button type="button" className="text-link auth-switch-method" onClick={() => setUseKey(v => !v)}>{useKey ? 'Send a reset link instead' : 'Use my recovery key instead'}</button>}
+        <p className="auth-alt">{signup ? <>Already have an account? <Link to="/login">Log in</Link></> : login ? <>New to Scout? <Link to="/signup">Create an account</Link></> : !verified && <Link to="/login">Back to log in</Link>}</p>
+        {signup && <p className="auth-fine">Your searches and connections are private to you. After signing up you’ll get a recovery key to keep.</p>}
+      </>}</m.div>
+      <p className="auth-help"><Link to="/support">Need help? Contact support</Link></p>
+    </main>
+  </div>;
 }

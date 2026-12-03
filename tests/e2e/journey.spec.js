@@ -1,8 +1,15 @@
 import { test, expect } from '@playwright/test';
 
 const password = 'BrowserPassword123!';
+const pushKeys = { p256dh: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM', auth: 'tBHItJI5svbpez7KI4CCXg' };
+
 // Tests share a local fixture, but each starts with an independent rate-limit window.
-test.beforeEach(async ({ request }) => { await request.post('/__test/reset-rate-limits'); });
+// The phone install invitation is covered by its own test; elsewhere it is already dismissed.
+test.beforeEach(async ({ page, request }, testInfo) => {
+  await request.post('/__test/reset-rate-limits');
+  if (!testInfo.tags.includes('@install-prompt')) await page.addInitScript(() => localStorage.setItem('scout-install-dismissed', String(Date.now())));
+});
+
 async function register(page, testInfo) {
   const username = `browser_${testInfo.project.name}_${Date.now().toString(36)}`, email = `${username}@example.com`;
   await page.goto('/signup');
@@ -13,23 +20,88 @@ async function register(page, testInfo) {
   await expect(page.getByRole('heading', { name: 'Keep a way back in.' })).toBeVisible();
   const recoveryKey = await page.getByTestId('recovery-key').innerText();
   await page.getByRole('button', { name: 'I’ve saved it. Continue' }).click();
-  await expect(page.getByRole('heading', { name: `Hey, ${username}.` })).toBeVisible();
+  await expect(home(page, username)).toBeVisible();
   return { username, email, recoveryKey };
 }
-async function navigate(page, label) {
+const home = (page, username) => page.getByRole('heading', { level: 1, name: new RegExp(`^Good (morning|afternoon|evening), ${username}$`) });
+const toast = (page, text) => page.getByRole('status').filter({ hasText: text });
+
+async function openAccountMenu(page) {
+  await page.getByRole('button', { name: 'Account menu', exact: true }).click();
+  return page.getByRole('region', { name: 'Account options', exact: true });
+}
+
+// The same places are reached from the sidebar on desktop and the tab bar,
+// alerts bell and account menu on a phone.
+async function go(page, place) {
   await expect(page).toHaveURL(/\/app(?:\/|$)/);
-  if (test.info().project.use.isMobile) await page.getByRole('button', { name: 'Open navigation', exact: true }).click();
-  if (label === 'Account & preferences') {
-    await page.getByRole('button', { name: 'Account menu', exact: true }).click();
-    await page.getByRole('link', { name: 'Settings', exact: true }).click();
-  }
-  else await page.getByRole('navigation', { name: 'App navigation' }).getByRole('link', { name: label, exact: false }).click();
+  if (place === 'Settings' || place === 'Help & support') return (await openAccountMenu(page)).getByRole('link', { name: place, exact: true }).click();
+  if (place === 'Alerts') return page.getByRole('link', { name: /^Alerts/ }).click();
+  await page.getByRole('navigation', { name: 'App navigation' }).getByRole('link', { name: place, exact: true }).click();
 }
 
 async function connections(page, name) {
-  await navigate(page, 'Connections');
-  await page.getByRole('tab', { name: new RegExp(`^${name}`) }).click();
+  await go(page, 'Connections');
+  await page.getByRole('tab', { name, exact: true }).click();
 }
+
+async function addTelegramChat(page, name, token, chat) {
+  if (await page.getByRole('button', { name: 'Add Telegram destination', exact: true }).isVisible()) await page.getByRole('button', { name: 'Add Telegram destination', exact: true }).click();
+  await page.getByLabel('Destination name', { exact: true }).fill(name);
+  await page.getByLabel('Bot token', { exact: true }).fill(token);
+  await page.getByLabel('Chat ID', { exact: true }).fill(chat);
+  await page.getByRole('button', { name: 'Add destination', exact: true }).click();
+  const destination = page.getByRole('article', { name, exact: true });
+  await destination.getByRole('button', { name: 'Send test message', exact: true }).click();
+  await expect(destination.getByText('Verified', { exact: true })).toBeVisible();
+  return destination;
+}
+
+async function createSearch(page, { name, query, existing = false }) {
+  await page.goto('/app/searches/new');
+  await page.getByLabel('Search for', { exact: true }).fill(query);
+  if (name) await page.getByLabel('Search name', { exact: true }).fill(name);
+  if (existing) await page.getByRole('switch', { name: 'Include existing matches in my first alerts' }).check();
+  await page.getByRole('button', { name: 'Start scouting', exact: true }).click();
+  await expect(toast(page, 'Search created. Scout is checking it now.')).toBeVisible();
+}
+
+const summary = page => page.getByRole('complementary', { name: 'Search summary' });
+const onDesktop = () => !test.info().project.use.isMobile;
+const routes = (page, name) => page.getByRole('article', { name, exact: true }).locator('.routes li');
+const fitsViewport = page => expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+// Notification permission and push services are browser and OS boundaries:
+// record what the page asks of them instead of depending on the host's defaults.
+async function fakeBrowserNotifications(page, { result = 'granted', endpoint } = {}) {
+  await page.addInitScript(({ result, endpoint, keys }) => {
+    window.permissionRequests = 0;
+    window.browserAlerts = [];
+    // The browser remembers a permission across page loads, so the fake does too.
+    class BrowserNotification {
+      static get permission() { return localStorage.getItem('test-permission') || 'default'; }
+      static async requestPermission() {
+        window.permissionRequests++;
+        if (result === 'error') throw new Error('Browser permission request failed.');
+        localStorage.setItem('test-permission', result === 'blocked' ? 'denied' : result);
+        return result === 'blocked' ? 'granted' : result;
+      }
+      constructor(title, options) { window.browserAlerts.push({ title, body: options.body }); }
+    }
+    Object.defineProperty(window, 'Notification', { configurable: true, value: BrowserNotification });
+    ServiceWorkerRegistration.prototype.showNotification = async function(title, options) {
+      if (Notification.permission !== 'granted') throw new DOMException('Permission denied', 'NotAllowedError');
+      window.browserAlerts.push({ title, body: options.body });
+    };
+    const subscription = () => localStorage.getItem('test-push') && {
+      endpoint, options: {}, toJSON: () => ({ endpoint, expirationTime: null, keys }),
+      unsubscribe: async () => { localStorage.removeItem('test-push'); return true; },
+    };
+    PushManager.prototype.subscribe = async function() { localStorage.setItem('test-push', '1'); return subscription(); };
+    PushManager.prototype.getSubscription = async function() { return subscription() || null; };
+  }, { result, endpoint: endpoint || 'https://fcm.googleapis.com/fcm/send/unused', keys: pushKeys });
+}
+const pushesTo = async (request, endpoint) => (await (await request.get('/__test/pushes')).json()).filter(push => push.endpoint === endpoint).map(({ title, body }) => ({ title, body }));
 
 test('landing page has a working primary action and stays within the viewport', async ({ page }) => {
   const errors = []; page.on('pageerror', e => errors.push(e.message));
@@ -40,16 +112,41 @@ test('landing page has a working primary action and stays within the viewport', 
   await page.keyboard.press('Enter');
   await expect(page.getByRole('main')).toBeFocused();
   await expect(page.getByRole('link', { name: 'Start your first search' })).toBeVisible();
-  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await fitsViewport(page);
   await page.getByText('Do I need a Vinted account?', { exact: true }).click();
   await expect(page.getByText('No. Scout searches public Vinted listings.', { exact: false })).toBeVisible();
   await page.getByRole('heading', { name: 'Posted. Matched. In your pocket.' }).scrollIntoViewIfNeeded();
   await expect(page.getByRole('heading', { name: 'Posted. Matched. In your pocket.' })).toBeVisible();
-  await page.getByRole('heading', { name: 'Less refreshing. More finding.' }).scrollIntoViewIfNeeded();
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({ path: `test-results/landing-${test.info().project.name}.png`, fullPage: true });
   await page.getByRole('link', { name: 'Start your first search' }).click();
-  await expect(page.getByRole('heading', { name: 'Your next find starts here.' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Create your account' })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('home guides a new user, the logo stays inside the app, and an idea prefills a search', async ({ page }, testInfo) => {
+  const errors = []; page.on('pageerror', e => errors.push(e.message));
+  const { username } = await register(page, testInfo);
+  const setup = page.getByRole('region', { name: 'Finish setting up' });
+  await expect(setup).toContainText('0 of 2 done');
+  await expect(setup.getByRole('link', { name: 'Create', exact: true })).toBeVisible();
+  await fitsViewport(page);
+  await page.screenshot({ path: `test-results/home-new-${testInfo.project.name}.png`, fullPage: true, animations: 'disabled' });
+  await go(page, 'Finds');
+  await expect(page.getByRole('heading', { level: 1, name: 'Finds' })).toBeVisible();
+  await page.getByRole('link', { name: 'Scout home' }).click();
+  await expect(page).toHaveURL(/\/app$/);
+  await expect(home(page, username)).toBeVisible();
+  await page.getByRole('link', { name: /^Leather jacket/ }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'New search' })).toBeVisible();
+  await expect(page.getByLabel('Search for', { exact: true })).toHaveValue('leather jacket');
+  await expect(page.getByLabel('Maximum price', { exact: true })).toHaveValue('60');
+  await expect(page.getByRole('button', { name: /^Vinted/ })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Start scouting', exact: true }).click();
+  await expect(page.getByRole('article', { name: 'Leather jacket', exact: true })).toBeVisible();
+  await page.goto('/app');
+  await expect(page.getByRole('region', { name: 'Finish setting up' })).toContainText('1 of 2 done');
+  await expect(page.getByRole('region', { name: 'Your searches' }).getByRole('link', { name: /Leather jacket/ })).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -58,53 +155,61 @@ test('a new user builds, edits, pauses, resumes and deletes a search, connects T
   const errors = []; page.on('pageerror', e => errors.push(e.message));
   await register(page, testInfo);
   await page.getByRole('link', { name: 'New search', exact: true }).click();
-  await page.getByLabel('Search name', { exact: true }).fill('Weekend jacket');
   await page.getByLabel('Search for', { exact: true }).fill('vintage adidas jacket');
-  await expect(page.getByRole('button', { name: /eBay Add keys/ })).toBeDisabled();
+  await page.getByLabel('Search name', { exact: true }).fill('Weekend jacket');
+  await expect(page.getByRole('button', { name: /^eBay\s*Add your keys first/ })).toBeDisabled();
   await page.getByLabel('Maximum price', { exact: true }).fill('40');
   await page.getByText('More precise filters', { exact: true }).click();
   await page.getByLabel('Only these brands', { exact: true }).fill('Adidas');
   await page.getByLabel('Skip these sizes', { exact: true }).fill('XS, S');
+  if (onDesktop()) await expect(summary(page)).toContainText('Up to 40');
   await page.getByRole('button', { name: 'Start scouting' }).click();
-  await expect(page.getByRole('heading', { name: 'Weekend jacket', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Pause Weekend jacket' }).click();
-  await expect(page.getByText('Paused', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Resume Weekend jacket' }).click();
-  await expect(page.getByText('Active', { exact: true })).toBeVisible();
+  await expect(toast(page, 'Search created. Scout is checking it now.')).toBeVisible();
+  const card = page.getByRole('article', { name: 'Weekend jacket', exact: true });
+  await expect(card).toContainText('Adidas');
+  await expect(card).toContainText('Not XS, S');
+  const state = card.getByRole('switch', { name: 'Weekend jacket active' });
+  await expect(state).toBeChecked();
+  await state.click();
+  await expect(state).not.toBeChecked();
+  await expect(toast(page, 'Weekend jacket is paused.')).toBeVisible();
+  await state.click();
+  await expect(state).toBeChecked();
   await page.getByRole('link', { name: 'Edit Weekend jacket' }).click();
   await expect(page.getByLabel('Maximum price', { exact: true })).toHaveValue('40');
   await page.getByLabel('Search name', { exact: true }).fill('My track jacket');
   await page.getByRole('button', { name: 'Save search' }).click();
-  await expect(page.getByRole('heading', { name: 'My track jacket', exact: true })).toBeVisible();
-  await expect(page.getByText(/matches from \d+ listings/)).toBeVisible({ timeout: 20000 });
-  await navigate(page, 'Latest finds');
+  await expect(toast(page, 'Search saved.')).toBeVisible();
+  await expect(page.getByRole('article', { name: 'My track jacket', exact: true }).getByText(/matches from \d+ listings/)).toBeVisible({ timeout: 20000 });
+  await go(page, 'Finds');
   await expect(page.getByRole('heading', { name: 'Vintage Adidas track jacket', exact: true })).toBeVisible({ timeout: 20000 });
-  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await fitsViewport(page);
   await expect(page.locator('#main > div')).toHaveCSS('opacity', '1');
   await page.screenshot({ path: `test-results/finds-${testInfo.project.name}.png`, fullPage: true, animations: 'disabled' });
+
   await connections(page, 'Telegram');
-  await page.getByLabel('Destination name', { exact: true }).fill('My phone');
-  await page.getByLabel('Bot token', { exact: true }).fill('12345:browser_token');
-  await page.getByLabel('Chat ID', { exact: true }).fill('12345');
-  await page.getByRole('button', { name: 'Add destination', exact: true }).click();
-  const phone = page.getByRole('article', { name: 'My phone', exact: true });
-  await phone.getByRole('button', { name: 'Send test message', exact: true }).click();
-  await expect(phone.getByText('Verified', { exact: true })).toBeVisible();
-  await page.getByLabel('Password recovery destination', { exact: true }).selectOption({ label: 'My phone' });
-  await page.getByRole('button', { name: 'Save recovery destination', exact: true }).click();
-  await expect(page.getByRole('status').last()).toHaveText('Password recovery will use this private chat.');
+  const phone = await addTelegramChat(page, 'My phone', '12345:browser_token', '12345');
+  await expect(page.getByRole('tab', { name: 'Telegram', exact: true })).toContainText('1 chat');
   await page.reload();
   await phone.getByRole('button', { name: 'Edit', exact: true }).click();
   await expect(page.getByLabel('Bot token', { exact: true })).toHaveAttribute('placeholder', 'Saved securely · enter to replace');
   await expect(page.getByLabel('Bot token', { exact: true })).toHaveValue('');
   await expect(page.getByLabel('Chat ID', { exact: true })).toHaveValue('');
   await phone.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await navigate(page, 'My searches');
+
+  await go(page, 'Settings');
+  await page.getByLabel('Password recovery destination', { exact: true }).selectOption({ label: 'My phone' });
+  await page.getByRole('button', { name: 'Save recovery destination', exact: true }).click();
+  await expect(toast(page, 'Password recovery will use this private chat.')).toBeVisible();
+
+  await go(page, 'Searches');
   await page.getByRole('button', { name: 'Delete My track jacket' }).click();
-  await page.getByRole('button', { name: 'Keep search', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'My track jacket', exact: true })).toBeVisible();
+  const confirm = page.getByRole('dialog', { name: 'Delete “My track jacket”?' });
+  await confirm.getByRole('button', { name: 'Keep search', exact: true }).click();
+  await expect(confirm).toHaveCount(0);
+  await expect(page.getByRole('article', { name: 'My track jacket', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Delete My track jacket' }).click();
-  await page.getByRole('button', { name: 'Delete search', exact: true }).click();
+  await confirm.getByRole('button', { name: 'Delete search', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'What’s on your wish list?' })).toBeVisible();
   expect(errors).toEqual([]);
 });
@@ -120,16 +225,16 @@ test('recovery and password change work through the pages and old passwords stop
   await page.getByRole('button', { name: 'Reset password', exact: true }).click();
   await expect(page.getByTestId('recovery-key')).not.toHaveText(recoveryKey);
   await page.getByRole('button', { name: 'I’ve saved it. Continue' }).click();
-  await navigate(page, 'Account & preferences');
+  await go(page, 'Settings');
+  await page.getByRole('button', { name: 'Change password', exact: true }).click();
   await page.getByLabel('Current password', { exact: true }).fill('RecoveryPassword123!');
   await page.getByLabel('New password', { exact: true }).fill('ChangedPassword123!');
   await page.getByLabel('Confirm new password', { exact: true }).fill('ChangedPassword123!');
-  await page.getByRole('button', { name: 'Change password', exact: true }).click();
+  await page.getByRole('button', { name: 'Save new password', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Keep a way back in.' })).toBeVisible();
   await page.getByRole('button', { name: 'I’ve saved it. Continue' }).click();
-  if (testInfo.project.use.isMobile) await page.getByRole('button', { name: 'Open navigation', exact: true }).click();
-  await page.getByRole('button', { name: 'Account menu', exact: true }).click();
-  await page.getByRole('button', { name: 'Log out', exact: true }).click();
+  await (await openAccountMenu(page)).getByRole('button', { name: 'Log out', exact: true }).click();
+  await expect(page).toHaveURL(/\/$/);
   await page.goto('/login');
   await page.getByLabel('Email or username', { exact: true }).fill(email);
   await page.getByLabel('Password', { exact: true }).fill(password);
@@ -137,34 +242,41 @@ test('recovery and password change work through the pages and old passwords stop
   await expect(page.getByRole('alert')).toHaveText('Incorrect email, username, or password.');
   await page.getByLabel('Password', { exact: true }).fill('ChangedPassword123!');
   await page.getByRole('button', { name: 'Log in', exact: true }).click();
-  await expect(page.getByRole('heading', { name: `Hey, ${username}.` })).toBeVisible();
+  await expect(home(page, username)).toBeVisible();
 });
 
 test('eBay keys unlock the marketplace and a saved proxy can be removed without deleting the keys', async ({ page }, testInfo) => {
   await register(page, testInfo);
   await connections(page, 'eBay');
   const ebay = page.locator('#ebay');
+  await expect(ebay.getByText('Not set up', { exact: true })).toBeVisible();
+  await expect(ebay.getByRole('button', { name: 'Save changes', exact: true })).toBeDisabled();
   await page.getByLabel('Production App ID (Client ID)', { exact: true }).fill('browser-ebay-app');
   await page.getByLabel('Production Cert ID (Client secret)', { exact: true }).fill('browser-ebay-secret');
+  await ebay.getByText('Advanced settings', { exact: true }).click();
   await page.getByLabel('eBay proxy (optional)', { exact: true }).fill('http://user:pass@proxy.example:8080');
-  await ebay.getByRole('button', { name: 'Save settings', exact: true }).click();
+  await ebay.getByRole('button', { name: 'Save changes', exact: true }).click();
+  await expect(toast(page, 'Saved. Test the connection to check it works.')).toBeVisible();
   await expect(page.getByLabel('Production Cert ID (Client secret)', { exact: true })).toHaveValue('');
+  await expect(page.getByLabel('Production Cert ID (Client secret)', { exact: true })).toHaveAttribute('placeholder', 'Saved securely · enter to replace');
   await page.getByRole('button', { name: 'Clear eBay proxy (optional)', exact: true }).click();
-  await ebay.getByRole('button', { name: 'Save settings', exact: true }).click();
+  await ebay.getByRole('button', { name: 'Save changes', exact: true }).click();
   await expect(page.getByLabel('eBay proxy (optional)', { exact: true })).toHaveAttribute('placeholder', 'Not configured');
   await ebay.getByRole('button', { name: 'Test connection', exact: true }).click();
   await expect(ebay.getByText('Connected', { exact: true })).toBeVisible();
-  await navigate(page, 'Account & preferences');
+  await expect(page.getByRole('tab', { name: 'eBay', exact: true })).toContainText('Connected');
+  await go(page, 'Settings');
   await page.getByLabel('Check for new listings', { exact: true }).selectOption('300');
   await page.getByRole('button', { name: 'Save preferences', exact: true }).click();
-  await expect(page.getByRole('status').last()).toContainText('Preferences saved.');
+  await expect(toast(page, 'Preferences saved.')).toBeVisible();
   await page.reload();
   await expect(page.getByLabel('Check for new listings', { exact: true })).toHaveValue('300');
   await page.goto('/app/searches/new');
-  const chooseEbay = page.getByRole('button', { name: /eBay Your keys/ });
+  const chooseEbay = page.getByRole('button', { name: /^eBay\s*Your keys are set up/ });
   await expect(chooseEbay).toBeEnabled();
   await chooseEbay.click();
   await expect(chooseEbay).toHaveAttribute('aria-pressed', 'true');
+  if (onDesktop()) await expect(summary(page)).toContainText('Vinted and eBay');
 });
 
 test('a user routes a search to multiple private destinations, changes the selection, and safely removes a bot', async ({ page }, testInfo) => {
@@ -172,125 +284,133 @@ test('a user routes a search to multiple private destinations, changes the selec
   const errors = []; page.on('pageerror', e => errors.push(e.message));
   await register(page, testInfo);
   await connections(page, 'Telegram');
-  for (const [name, token, chat] of [['My phone', '12345:phone_test', '12345'], ['Trainers group', '54321:group_test', '-98765']]) {
-    if (name !== 'My phone') await page.getByRole('button', { name: 'Add Telegram destination', exact: true }).click();
-    await page.getByLabel('Destination name', { exact: true }).fill(name);
-    await page.getByLabel('Bot token', { exact: true }).fill(token);
-    await page.getByLabel('Chat ID', { exact: true }).fill(chat);
-    await page.getByRole('button', { name: 'Add destination', exact: true }).click();
-    const destination = page.getByRole('article', { name, exact: true });
-    await destination.getByRole('button', { name: 'Send test message', exact: true }).click();
-    await expect(destination.getByText('Verified', { exact: true })).toBeVisible();
-  }
-  const recovery = page.getByLabel('Password recovery destination', { exact: true });
-  await expect(recovery.getByRole('option', { name: 'Trainers group', exact: true })).toHaveCount(0);
-  await recovery.selectOption({ label: 'My phone' });
-  await page.getByRole('button', { name: 'Save recovery destination', exact: true }).click();
-  await expect(page.getByRole('status').last()).toHaveText('Password recovery will use this private chat.');
-  const group = page.getByRole('article', { name: 'Trainers group', exact: true });
+  await addTelegramChat(page, 'My phone', '12345:phone_test', '12345');
+  const group = await addTelegramChat(page, 'Trainers group', '54321:group_test', '-98765');
+  await expect(group).toContainText('Group or channel');
   await group.getByRole('button', { name: 'Edit', exact: true }).click();
   await expect(page.getByLabel('Bot token', { exact: true })).toHaveValue('');
   await expect(page.getByLabel('Chat ID', { exact: true })).toHaveValue('');
   await page.getByLabel('Destination name', { exact: true }).fill('Team finds');
   await page.getByRole('button', { name: 'Save destination', exact: true }).click();
   await expect(page.getByRole('article', { name: 'Team finds', exact: true }).getByText('Verified', { exact: true })).toBeVisible();
-  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await fitsViewport(page);
   await page.screenshot({ path: `test-results/telegram-${testInfo.project.name}.png`, fullPage: true, animations: 'disabled' });
 
+  await go(page, 'Settings');
+  const recovery = page.getByLabel('Password recovery destination', { exact: true });
+  await expect(recovery.getByRole('option', { name: 'Team finds', exact: true })).toHaveCount(0);
+  await recovery.selectOption({ label: 'My phone' });
+  await page.getByRole('button', { name: 'Save recovery destination', exact: true }).click();
+  await expect(toast(page, 'Password recovery will use this private chat.')).toBeVisible();
+
   await page.goto('/app/searches/new');
-  await page.getByLabel('Search name', { exact: true }).fill('Trainer alerts');
   await page.getByLabel('Search for', { exact: true }).fill('adidas trainers');
+  await page.getByLabel('Search name', { exact: true }).fill('Trainer alerts');
   await expect(page.getByRole('checkbox', { name: 'My phone', exact: true })).not.toBeChecked();
   await expect(page.getByRole('checkbox', { name: 'Team finds', exact: true })).not.toBeChecked();
   await page.getByRole('checkbox', { name: 'My phone', exact: true }).check();
   await page.getByRole('checkbox', { name: 'Team finds', exact: true }).check();
+  if (onDesktop()) await expect(summary(page)).toContainText('Scout app, My phone, Team finds');
   await page.getByRole('button', { name: 'Start scouting', exact: true }).click();
-  await expect(page.getByText('In-app notifications · Telegram → My phone, Team finds', { exact: true })).toBeVisible();
+  await expect(routes(page, 'Trainer alerts')).toHaveText(['Scout app', 'My phone', 'Team finds']);
   await page.getByRole('link', { name: 'Edit Trainer alerts', exact: true }).click();
   await page.reload();
   await expect(page.getByRole('checkbox', { name: 'My phone', exact: true })).toBeChecked();
   await expect(page.getByRole('checkbox', { name: 'Team finds', exact: true })).toBeChecked();
   await page.getByRole('checkbox', { name: 'Team finds', exact: true }).uncheck();
   await page.getByRole('button', { name: 'Save search', exact: true }).click();
-  await expect(page.getByText('In-app notifications · Telegram → My phone', { exact: true })).toBeVisible();
+  await expect(routes(page, 'Trainer alerts')).toHaveText(['Scout app', 'My phone']);
 
   await connections(page, 'Telegram');
   const phone = page.getByRole('article', { name: 'My phone', exact: true });
   await phone.getByRole('button', { name: 'Delete', exact: true }).click();
-  await expect(phone.getByText('Telegram account recovery will also be turned off.', { exact: false })).toBeVisible();
-  await phone.getByRole('button', { name: 'Keep destination', exact: true }).click();
+  const confirm = page.getByRole('dialog', { name: 'Delete “My phone”?' });
+  await expect(confirm).toContainText('Telegram account recovery will also be turned off.');
+  await confirm.getByRole('button', { name: 'Keep destination', exact: true }).click();
   await expect(phone).toBeVisible();
   await phone.getByRole('button', { name: 'Delete', exact: true }).click();
-  await phone.getByRole('button', { name: 'Delete destination', exact: true }).click();
+  await confirm.getByRole('button', { name: 'Delete destination', exact: true }).click();
   await expect(phone).toHaveCount(0);
-  await expect(recovery).toHaveValue('');
-  await page.reload();
-  await expect(recovery).toHaveValue('');
   await expect(page.getByRole('article', { name: 'Team finds', exact: true })).toBeVisible();
-  await navigate(page, 'My searches');
-  await expect(page.getByText('In-app notifications · No Telegram destinations', { exact: true })).toBeVisible();
+  await go(page, 'Settings');
+  await expect(page.getByLabel('Password recovery destination', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Use your recovery key. Add and test a private Telegram chat', { exact: false })).toBeVisible();
+  await go(page, 'Searches');
+  await expect(routes(page, 'Trainer alerts')).toHaveText(['Scout app']);
   await page.getByRole('link', { name: 'Edit Trainer alerts', exact: true }).click();
   await expect(page.getByRole('checkbox', { name: 'My phone', exact: true })).toHaveCount(0);
   await expect(page.getByRole('checkbox', { name: 'Team finds', exact: true })).not.toBeChecked();
   expect(errors).toEqual([]);
 });
 
-test('notification preferences and the account theme persist, while new matches can be marked read', async ({ page }, testInfo) => {
+test('notification switches and the account theme persist, messages fade on their own, and alerts can be marked read', async ({ page }, testInfo) => {
   test.setTimeout(60000);
   const errors = []; page.on('pageerror', e => errors.push(e.message));
   await register(page, testInfo);
-  await navigate(page, 'Account & preferences');
-  await expect(page.getByRole('checkbox', { name: /Allow browser alerts/ })).toBeChecked();
-  await expect(page.getByRole('button', { name: 'Switch to dark mode', exact: true })).toBeVisible();
+  await go(page, 'Settings');
+  const browserAlerts = page.getByRole('switch', { name: 'Phone and browser notifications' });
+  await expect(browserAlerts).toBeChecked();
+  await expect(page.getByRole('radio', { name: 'Light' })).toBeChecked();
   const savedTheme = page.waitForResponse(response => response.url().endsWith('/api/settings') && response.request().method() === 'PATCH' && response.ok());
-  await page.getByRole('button', { name: 'Switch to dark mode', exact: true }).click();
+  await page.getByRole('radiogroup', { name: 'Theme' }).getByText('Dark', { exact: true }).click();
   await savedTheme;
-  await expect(page.getByRole('button', { name: 'Switch to light mode', exact: true })).toBeVisible();
-  await page.getByRole('checkbox', { name: /Allow browser alerts/ }).uncheck();
-  await expect(page.getByRole('status')).toHaveText('Browser alerts turned off. Your in-app notifications stay available.');
-  await page.getByRole('button', { name: 'Save preferences', exact: true }).click();
-  await expect(page.getByRole('status').last()).toContainText('Preferences saved.');
+  await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
+  await browserAlerts.click();
+  await page.mouse.move(0, 0);
+  const off = toast(page, 'Phone and browser notifications are off. Alerts still appear in Scout.');
+  await expect(off).toBeVisible();
+  await expect(browserAlerts).not.toBeChecked();
+  // Success messages leave by themselves; every message can also be dismissed.
+  await expect(off).toHaveCount(0, { timeout: 8000 });
+  const telegramAndEmail = page.getByRole('switch', { name: 'Telegram and email alerts' });
+  await telegramAndEmail.click();
+  const paused = toast(page, 'Telegram and email alerts are paused.');
+  await paused.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(paused).toHaveCount(0);
   await page.reload();
-  await expect(page.getByRole('button', { name: 'Switch to light mode', exact: true })).toBeVisible();
-  await expect(page.getByRole('checkbox', { name: /Allow browser alerts/ })).not.toBeChecked();
-  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-  await page.screenshot({ path: `test-results/account-dark-${testInfo.project.name}.png`, fullPage: true, animations: 'disabled' });
+  await expect(page.getByRole('radio', { name: 'Dark' })).toBeChecked();
+  await expect(browserAlerts).not.toBeChecked();
+  await expect(telegramAndEmail).not.toBeChecked();
+  await fitsViewport(page);
+  await page.screenshot({ path: `test-results/settings-dark-${testInfo.project.name}.png`, fullPage: true, animations: 'disabled' });
 
   await page.goto('/app/searches/new');
-  await expect(page.getByRole('checkbox', { name: /In-app notifications/ })).toBeChecked();
-  await expect(page.getByRole('checkbox', { name: /Email alerts/ })).toBeDisabled();
-  await page.getByLabel('Search name', { exact: true }).fill('Fresh jacket notifications');
+  await expect(page.getByRole('switch', { name: 'In-app notifications' })).toBeChecked();
+  await expect(page.getByRole('switch', { name: 'Email alerts' })).toBeDisabled();
+  if (onDesktop()) await expect(summary(page)).toContainText('Telegram and email alerts are paused');
   await page.getByLabel('Search for', { exact: true }).fill('adidas jacket');
-  await page.getByRole('checkbox', { name: /Include existing matches in my first alerts/ }).check();
+  await page.getByLabel('Search name', { exact: true }).fill('Fresh jacket notifications');
+  await page.getByRole('switch', { name: 'Include existing matches in my first alerts' }).check();
   await page.getByRole('button', { name: 'Start scouting', exact: true }).click();
   await expect(page.getByText(/matches from \d+ listings/)).toBeVisible({ timeout: 20000 });
-  await navigate(page, 'Notifications');
+  await go(page, 'Alerts');
   const notification = page.getByRole('article', { name: 'Vintage Adidas track jacket', exact: true });
   await expect(notification).toBeVisible({ timeout: 20000 });
+  await expect(notification).toContainText('£28 on Vinted for Fresh jacket notifications');
   await expect(notification.getByLabel('Unread', { exact: true })).toBeVisible();
-  await page.screenshot({ path: `test-results/notifications-dark-${testInfo.project.name}.png`, fullPage: true, animations: 'disabled' });
+  await page.screenshot({ path: `test-results/alerts-dark-${testInfo.project.name}.png`, fullPage: true, animations: 'disabled' });
   await notification.getByRole('button', { name: 'Mark as read', exact: true }).click();
   await expect(notification.getByLabel('Read', { exact: true })).toBeAttached();
   await expect(page.getByRole('button', { name: 'Mark all as read', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: /^Alerts/ })).not.toContainText(/\d/);
   await page.reload();
   await expect(notification.getByLabel('Read', { exact: true })).toBeAttached();
   await expect(notification.getByRole('button', { name: 'Mark as read', exact: true })).toHaveCount(0);
-  if (testInfo.project.use.isMobile) await page.getByRole('button', { name: 'Open navigation', exact: true }).click();
-  await page.getByRole('button', { name: 'Account menu', exact: true }).click();
-  await page.getByRole('button', { name: 'Log out', exact: true }).click();
+  await (await openAccountMenu(page)).getByRole('button', { name: 'Log out', exact: true }).click();
   await register(page, testInfo);
-  await navigate(page, 'Notifications');
+  await go(page, 'Alerts');
   await expect(page.getByRole('heading', { name: 'You’re all caught up.', exact: true })).toBeVisible();
   await expect(notification).toHaveCount(0);
-  await navigate(page, 'Account & preferences');
-  await expect(page.getByRole('button', { name: 'Switch to dark mode', exact: true })).toBeVisible();
+  await go(page, 'Settings');
+  await expect(page.getByRole('radio', { name: 'Light' })).toBeChecked();
+  await expect(page.locator('html')).toHaveCSS('color-scheme', 'light');
   expect(errors).toEqual([]);
 });
 
 test('email verification unlocks optional email alerts without changing the default in-app channel', async ({ page }, testInfo) => {
   const { email } = await register(page, testInfo);
   await page.goto('/app/searches/new');
-  await expect(page.getByRole('checkbox', { name: /Email alerts/ })).toBeDisabled();
+  await expect(page.getByRole('switch', { name: 'Email alerts' })).toBeDisabled();
   const messages = await (await page.request.get(`/__test/mailbox?email=${encodeURIComponent(email)}`)).json();
   const verification = messages.find(message => message.subject === 'Verify your Scout email');
   expect(verification).toBeTruthy();
@@ -298,72 +418,106 @@ test('email verification unlocks optional email alerts without changing the defa
   await page.goto(link);
   await page.getByRole('button', { name: 'Verify email', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Email verified.', exact: true })).toBeVisible();
+  await page.goto('/app/settings');
+  await expect(page.getByText('Verified', { exact: true })).toBeVisible();
   await page.goto('/app/searches/new');
-  const emailAlerts = page.getByRole('checkbox', { name: /Email alerts/ });
+  const emailAlerts = page.getByRole('switch', { name: 'Email alerts' });
   await expect(emailAlerts).toBeEnabled();
   await expect(emailAlerts).not.toBeChecked();
-  await expect(page.getByRole('checkbox', { name: /In-app notifications/ })).toBeChecked();
-  await page.getByLabel('Search name', { exact: true }).fill('Email jacket alerts');
+  // A long address wraps instead of pushing the switches off a phone screen.
+  await fitsViewport(page);
+  await expect(page.getByRole('switch', { name: 'In-app notifications' })).toBeChecked();
   await page.getByLabel('Search for', { exact: true }).fill('jacket');
+  await page.getByLabel('Search name', { exact: true }).fill('Email jacket alerts');
   await emailAlerts.check();
   await page.getByRole('button', { name: 'Start scouting', exact: true }).click();
-  await expect(page.getByText('In-app notifications · Email · No Telegram destinations', { exact: true })).toBeVisible();
+  await expect(routes(page, 'Email jacket alerts')).toHaveText(['Scout app', 'Email']);
   await page.getByRole('link', { name: 'Edit Email jacket alerts', exact: true }).click();
   await expect(emailAlerts).toBeChecked();
-  await expect(page.getByRole('checkbox', { name: /In-app notifications/ })).toBeChecked();
+  await expect(page.getByRole('switch', { name: 'In-app notifications' })).toBeChecked();
 });
 
-test('new matches produce browser alerts only after an explicit permission action', async ({ page }, testInfo) => {
-  test.setTimeout(45000);
+test('turning on notifications subscribes this device, and new finds arrive as push and open-page notifications', async ({ page, request }, testInfo) => {
+  test.setTimeout(60000);
   const errors = []; page.on('pageerror', error => errors.push(error.message));
-  // Browser/OS notification APIs are an external boundary. Capture their visible
-  // output without depending on the host OS permission defaults or notification tray.
-  await page.addInitScript(() => {
-    window.permissionRequests = 0;
-    window.browserAlerts = [];
-    class BrowserNotification {
-      static permission = 'default';
-      static async requestPermission() { window.permissionRequests++; this.permission = 'granted'; return 'granted'; }
-      constructor(title, options) { window.browserAlerts.push({ title, body: options.body }); }
-    }
-    Object.defineProperty(window, 'Notification', { configurable: true, value: BrowserNotification });
-    ServiceWorkerRegistration.prototype.showNotification = async function(title, options) {
-      if (Notification.permission !== 'granted') throw new DOMException('Permission denied', 'NotAllowedError');
-      window.browserAlerts.push({ title, body: options.body });
-    };
-  });
+  const endpoint = `https://fcm.googleapis.com/fcm/send/e2e-${testInfo.project.name}-${Date.now().toString(36)}`;
+  await fakeBrowserNotifications(page, { endpoint });
   await register(page, testInfo);
-  await navigate(page, 'Account & preferences');
-  await expect(page.getByRole('button', { name: 'Enable browser notifications', exact: true })).toBeVisible();
+  await go(page, 'Settings');
+  const device = page.locator('.device-card');
+  await expect(device).toContainText('Off');
   expect(await page.evaluate(() => window.permissionRequests)).toBe(0);
-  expect(await page.evaluate(() => window.browserAlerts)).toEqual([]);
-  await page.getByRole('button', { name: 'Enable browser notifications', exact: true }).click();
-  await expect(page.getByRole('status')).toHaveText('Browser permission granted. New matching notifications can appear while Scout is open.');
+  await page.getByRole('button', { name: 'Turn on notifications', exact: true }).click();
+  await expect(toast(page, 'Notifications are on for this device.')).toBeVisible();
+  await expect(device.getByText('On', { exact: true })).toBeVisible();
   expect(await page.evaluate(() => window.permissionRequests)).toBe(1);
-  await navigate(page, 'My searches');
-  await page.getByRole('link', { name: 'New search', exact: true }).click();
-  await page.getByLabel('Search name', { exact: true }).fill('Browser delivery');
-  await page.getByLabel('Search for', { exact: true }).fill('vintage adidas jacket');
-  await page.getByRole('checkbox', { name: /Include existing matches in my first alerts/ }).check();
-  await page.getByRole('button', { name: 'Start scouting', exact: true }).click();
-  await navigate(page, 'Notifications');
+  await page.getByRole('button', { name: 'Send a test', exact: true }).click();
+  await expect(toast(page, 'Test notification sent.')).toBeVisible();
+  await expect.poll(() => pushesTo(request, endpoint)).toHaveLength(1);
+
+  await createSearch(page, { name: 'Browser delivery', query: 'vintage adidas jacket', existing: true });
+  await go(page, 'Alerts');
   await expect(page.getByRole('article', { name: 'Vintage Adidas track jacket', exact: true })).toBeVisible({ timeout: 20000 });
-  await expect.poll(() => page.evaluate(() => window.browserAlerts), { timeout: 20000 }).toEqual([{ title: 'Vintage Adidas track jacket', body: 'New vinted match for Browser delivery' }]);
+  const expected = { title: 'Vintage Adidas track jacket', body: '£28 on Vinted for Browser delivery' };
+  await expect.poll(() => pushesTo(request, endpoint), { timeout: 20000 }).toContainEqual(expected);
+  await expect.poll(() => page.evaluate(() => window.browserAlerts), { timeout: 20000 }).toEqual([expected]);
   await page.getByRole('button', { name: 'Mark all as read', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Mark all as read', exact: true })).toHaveCount(0);
+
+  await go(page, 'Settings');
+  await page.getByRole('button', { name: 'Turn off', exact: true }).click();
+  await expect(toast(page, 'Notifications are off for this device.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Turn on notifications', exact: true })).toBeVisible();
+  const devices = await (await page.request.get('/api/push')).json();
+  expect(devices.devices).toBe(0);
   expect(errors).toEqual([]);
 });
 
-async function openAccountMenu(page, testInfo) {
-  if (testInfo.project.use.isMobile) await page.getByRole('button', { name: 'Open navigation', exact: true }).click();
-  await page.getByRole('button', { name: 'Account menu', exact: true }).click();
-  return page.getByRole('region', { name: 'Account options', exact: true });
+for (const permission of ['denied', 'default', 'granted', 'blocked', 'error']) {
+  test(`notification permission ${permission} gives accurate feedback`, async ({ page }, testInfo) => {
+    await fakeBrowserNotifications(page, { result: permission, endpoint: `https://fcm.googleapis.com/fcm/send/e2e-${permission}-${testInfo.project.name}-${Date.now().toString(36)}` });
+    await register(page, testInfo);
+    await go(page, 'Settings');
+    await page.getByRole('button', { name: 'Turn on notifications', exact: true }).click();
+    if (permission === 'error') {
+      await expect(page.getByRole('alert')).toHaveText('Browser permission request failed.');
+      await expect(page.getByRole('status')).toHaveCount(0);
+    } else if (permission === 'granted') {
+      await expect(toast(page, 'Notifications are on for this device.')).toBeVisible();
+      await expect(page.getByRole('status', { name: 'Warning' })).toHaveCount(0);
+    } else {
+      await expect(page.getByRole('status', { name: 'Warning' })).toHaveText('Permission was not granted. Your alerts will still appear in Scout.');
+      await expect(toast(page, 'Notifications are on')).toHaveCount(0);
+      if (permission === 'denied' || permission === 'blocked') await expect(page.getByText('Notifications are blocked in this browser.', { exact: false })).toBeVisible();
+      if (permission === 'default') await expect(page.getByRole('button', { name: 'Turn on notifications', exact: true })).toBeEnabled();
+      await page.screenshot({ path: `test-results/permission-${permission}-${testInfo.project.name}.png`, fullPage: true, animations: 'disabled' });
+    }
+    await expect(page.getByRole('switch', { name: 'Phone and browser notifications' })).toBeChecked();
+  });
 }
 
-test('account menu changes theme quietly, persists it, supports keyboard dismissal and opens settings', async ({ page }, testInfo) => {
+test('phone users are invited once to install Scout, and desktop users are not', { tag: '@install-prompt' }, async ({ page }, testInfo) => {
   await register(page, testInfo);
-  let options = await openAccountMenu(page, testInfo);
-  await expect(options.getByRole('link', { name: 'Settings', exact: true })).toBeVisible();
+  const invitation = page.getByRole('dialog', { name: 'Get Scout on your iPhone' });
+  if (!testInfo.project.use.isMobile) {
+    await page.waitForTimeout(4500);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    return;
+  }
+  await expect(invitation).toBeVisible({ timeout: 8000 });
+  await expect(invitation).toContainText('Add to Home Screen');
+  await page.screenshot({ path: `test-results/install-${testInfo.project.name}.png`, animations: 'disabled' });
+  await invitation.getByRole('button', { name: 'Got it', exact: true }).click();
+  await expect(invitation).toHaveCount(0);
+  await page.reload();
+  await page.waitForTimeout(4500);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('account menu changes theme quietly, persists it, supports keyboard dismissal and opens settings and support', async ({ page }, testInfo) => {
+  const { email } = await register(page, testInfo);
+  let options = await openAccountMenu(page);
+  await expect(options.getByRole('link')).toHaveText(['Settings', 'Help & support']);
   const saved = page.waitForResponse(response => response.url().endsWith('/api/settings') && response.request().method() === 'PATCH' && response.ok());
   await options.getByRole('button', { name: 'Switch to dark mode', exact: true }).click();
   await saved;
@@ -375,86 +529,50 @@ test('account menu changes theme quietly, persists it, supports keyboard dismiss
   await expect(options).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Account menu', exact: true })).toBeFocused();
   await page.reload();
-  await expect(page.getByRole('heading', { name: /^Hey,/ })).toBeVisible();
   await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
-  options = await openAccountMenu(page, testInfo);
+  options = await openAccountMenu(page);
   await options.getByRole('link', { name: 'Settings', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Account & preferences', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Settings', exact: true })).toBeVisible();
   for (const name of ['Appearance', 'Notifications', 'Search preferences', 'Your account']) {
     await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
   }
   const savedLight = page.waitForResponse(response => response.url().endsWith('/api/settings') && response.request().method() === 'PATCH' && response.ok());
-  await page.getByRole('button', { name: 'Switch to light mode', exact: true }).click();
+  await page.getByRole('radiogroup', { name: 'Theme' }).getByText('Light', { exact: true }).click();
   await savedLight;
   await expect(page.getByRole('status')).toHaveCount(0);
   await page.reload();
-  await expect(page.getByRole('button', { name: 'Switch to dark mode', exact: true })).toBeVisible();
+  await expect(page.getByRole('radio', { name: 'Light' })).toBeChecked();
   await expect(page.locator('html')).toHaveCSS('color-scheme', 'light');
-  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.screenshot({ path: `test-results/account-light-${testInfo.project.name}.png`, fullPage: true, animations: 'disabled' });
+  await fitsViewport(page);
+  await page.screenshot({ path: `test-results/settings-light-${testInfo.project.name}.png`, fullPage: true, animations: 'disabled' });
+  await go(page, 'Help & support');
+  await expect(page.getByRole('heading', { level: 1, name: 'Help & support' })).toBeVisible();
+  await expect(page.getByLabel('Your email', { exact: true })).toHaveValue(email);
 });
 
-test('a failed theme save has an inline retry that saves the chosen theme', async ({ page }, testInfo) => {
+test('a failed theme save keeps the theme on this device and offers a retry that saves it', async ({ page }, testInfo) => {
   await register(page, testInfo);
-  await navigate(page, 'Account & preferences');
+  await go(page, 'Settings');
   await page.route('**/api/settings', route => route.abort('failed'), { times: 1 });
-  await page.getByRole('button', { name: 'Switch to dark mode', exact: true }).click();
+  await page.getByRole('radiogroup', { name: 'Theme' }).getByText('Dark', { exact: true }).click();
   await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
-  await expect(page.getByRole('status')).toContainText('Couldn’t save it to your account.');
-  await page.getByRole('button', { name: 'Retry saving theme', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Switch to light mode', exact: true })).toBeEnabled();
-  await expect(page.getByRole('status')).toHaveCount(0);
+  const warning = page.getByRole('status', { name: 'Warning' });
+  await expect(warning).toContainText('Couldn’t save it to your account.');
+  await warning.getByRole('button', { name: 'Retry saving theme', exact: true }).click();
+  await expect(warning).toHaveCount(0);
   await page.reload();
-  await expect(page.getByRole('button', { name: 'Switch to light mode', exact: true })).toBeVisible();
+  await expect(page.getByRole('radio', { name: 'Dark' })).toBeChecked();
   await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
 });
-
-for (const permission of ['denied', 'default', 'granted', 'blocked', 'error']) {
-  test(`browser notification permission ${permission} gives accurate feedback`, async ({ page }, testInfo) => {
-    // The browser permission prompt is an external boundary, not application state.
-    await page.addInitScript(result => {
-      class BrowserNotification {
-        static permission = 'default';
-        static async requestPermission() {
-          if (result === 'error') throw new Error('Browser permission request failed.');
-          this.permission = result === 'blocked' ? 'denied' : result;
-          return result === 'blocked' ? 'granted' : result;
-        }
-      }
-      Object.defineProperty(window, 'Notification', { configurable: true, value: BrowserNotification });
-    }, permission);
-    await register(page, testInfo);
-    await navigate(page, 'Account & preferences');
-    await page.getByRole('button', { name: 'Enable browser notifications', exact: true }).click();
-    if (permission === 'error') {
-      await expect(page.getByRole('alert')).toHaveText('Browser permission request failed.');
-      await expect(page.getByRole('status')).toHaveCount(0);
-    } else if (permission === 'granted') {
-      await expect(page.getByRole('status')).toHaveText('Browser permission granted. New matching notifications can appear while Scout is open.');
-      await expect(page.getByRole('status', { name: 'Warning' })).toHaveCount(0);
-    } else {
-      await expect(page.getByRole('status', { name: 'Warning' })).toHaveText('Permission was not granted. Your notifications will still appear in Scout.');
-      await expect(page.getByText('Browser permission granted.', { exact: false })).toHaveCount(0);
-      if (permission === 'denied' || permission === 'blocked') await expect(page.getByText('Notifications are blocked in this browser.', { exact: false })).toBeVisible();
-      if (permission === 'default') await expect(page.getByRole('button', { name: 'Enable browser notifications', exact: true })).toBeEnabled();
-      await page.screenshot({ path: `test-results/permission-${permission}-${testInfo.project.name}.png`, fullPage: true, animations: 'disabled' });
-    }
-    await expect(page.getByRole('checkbox', { name: /Allow browser alerts/ })).toBeChecked();
-  });
-}
 
 test('mark all as read handles a failed request and persists a successful retry', async ({ page }, testInfo) => {
   test.setTimeout(60000);
   await register(page, testInfo);
-  await page.getByRole('link', { name: 'New search', exact: true }).click();
-  await page.getByLabel('Search name', { exact: true }).fill('Read all test');
-  await page.getByLabel('Search for', { exact: true }).fill('jacket');
-  await page.getByRole('checkbox', { name: /Include existing matches in my first alerts/ }).check();
-  await page.getByRole('button', { name: 'Start scouting', exact: true }).click();
+  await createSearch(page, { name: 'Read all test', query: 'jacket', existing: true });
   await expect(page.getByText(/matches from \d+ listings/)).toBeVisible({ timeout: 20000 });
-  await navigate(page, 'Notifications');
+  await go(page, 'Alerts');
   const item = page.getByRole('article', { name: 'Vintage Adidas track jacket', exact: true });
-  await expect(item.getByLabel('Unread', { exact: true })).toBeVisible();
+  await expect(item.getByLabel('Unread', { exact: true })).toBeVisible({ timeout: 20000 });
   await page.route('**/api/notifications/read', route => route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'Could not update notifications. Please try again.' }) }), { times: 1 });
   await page.getByRole('button', { name: 'Mark all as read', exact: true }).click();
   await expect(page.getByRole('alert')).toHaveText('Could not update notifications. Please try again.');
@@ -473,7 +591,7 @@ test('a forgotten password can be reset from its email and the old password no l
   await page.goto('/forgot-password');
   await page.getByLabel('Email or username', { exact: true }).fill(email);
   await page.getByRole('button', { name: 'Send reset link', exact: true }).click();
-  await expect(page.getByRole('status')).toContainText('instructions are on their way');
+  await expect(toast(page, 'instructions are on their way')).toBeVisible();
   const mail = await (await request.get(`/__test/mailbox?email=${encodeURIComponent(email)}`)).json();
   const reset = mail.find(message => message.subject === 'Reset your Scout password');
   expect(reset).toBeTruthy();
@@ -484,11 +602,9 @@ test('a forgotten password can be reset from its email and the old password no l
   await page.getByRole('button', { name: 'Reset password', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Keep a way back in.' })).toBeVisible();
   await page.getByRole('button', { name: 'I’ve saved it. Continue' }).click();
-  if (testInfo.project.use.isMobile) await page.getByRole('button', { name: 'Open navigation', exact: true }).click();
   const account = page.getByRole('button', { name: 'Account menu', exact: true });
   await expect(account).toContainText(username);
-  await account.click();
-  await page.getByRole('button', { name: 'Log out', exact: true }).click();
+  await (await openAccountMenu(page)).getByRole('button', { name: 'Log out', exact: true }).click();
   await page.goto('/login');
   await page.getByLabel('Email or username', { exact: true }).fill(email);
   await page.getByLabel('Password', { exact: true }).fill(password);
@@ -496,9 +612,7 @@ test('a forgotten password can be reset from its email and the old password no l
   await expect(page.getByRole('alert')).toHaveText('Incorrect email, username, or password.');
   await page.getByLabel('Password', { exact: true }).fill('FreshEmailPassword123!');
   await page.getByRole('button', { name: 'Log in', exact: true }).click();
-  await expect(page.getByRole('heading', { name: `Hey, ${username}.` })).toBeVisible();
-  await navigate(page, 'Support');
-  await expect(page.getByLabel('Your email', { exact: true })).toHaveValue(email);
+  await expect(home(page, username)).toBeVisible();
   await page.goto(link);
   await page.getByLabel('New password', { exact: true }).fill('AnotherPassword123!');
   await page.getByLabel('Confirm password', { exact: true }).fill('AnotherPassword123!');
@@ -510,7 +624,7 @@ test('public support retains the message after a lost response and delivers a re
   const subject = `Help with my search ${testInfo.project.name} ${Date.now()}`;
   await page.goto('/login');
   await page.getByRole('link', { name: 'Need help? Contact support' }).click();
-  await expect(page.getByRole('heading', { name: 'Support', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Help & support', exact: true })).toBeVisible();
   await page.getByLabel('Your email', { exact: true }).fill('support-customer@example.com');
   await page.getByLabel('Subject', { exact: true }).fill(subject);
   await page.getByLabel('Message', { exact: true }).fill('I need help finding the latest listings for my saved jacket search.');
@@ -525,7 +639,8 @@ test('public support retains the message after a lost response and delivers a re
   await expect(page.getByRole('heading', { name: 'Message received.' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Send message' }).click();
   await expect(page.getByRole('heading', { name: 'Message received.' })).toBeVisible();
-  const receipt = await page.getByRole('status').innerText();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  const receipt = await page.getByRole('status').filter({ hasText: 'Message received.' }).innerText();
   const reference = receipt.match(/SC-[A-Z0-9]{12}/)[0];
   await expect.poll(async () => {
     const mail = await (await request.get('/__test/mailbox?email=hello%40flow-solutions.xyz')).json();

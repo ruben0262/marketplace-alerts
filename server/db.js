@@ -36,6 +36,9 @@ export async function connectDatabase(uri = databaseUri(), name = process.env.MO
       db.collection('notifications').createIndex({ userId: 1, matchId: 1 }, { unique: true }),
       db.collection('notifications').createIndex({ userId: 1, _id: -1 }),
       db.collection('notifications').createIndex({ userId: 1, readAt: 1 }),
+      db.collection('notifications').createIndex({ pushState: 1, pushRetryAt: 1 }, { partialFilterExpression: { pushState: 'pending' } }),
+      db.collection('pushSubscriptions').createIndex({ endpoint: 1, userId: 1 }, { unique: true }),
+      db.collection('pushSubscriptions').createIndex({ userId: 1 }),
     ]);
     logger?.info('mongodb.indexes_ready', { database: name });
     return { db, client };

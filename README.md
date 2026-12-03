@@ -108,13 +108,19 @@ In each search, choose zero, one or several Telegram destinations. New searches 
 
 Telegram notifications include a product image when available, a caption and listing button; rejected images fall back to text. Delivery is tracked separately for each destination, so a failed bot does not block the others.
 
-## Account, appearance and browser preferences
+## Account, appearance and notifications
 
-Open the **account icon** at the bottom of the sidebar for the dark-mode toggle, **Settings**, and **Log out**. Settings separates appearance, notifications, search preferences and account security into individual cards. Themes persist on the device and sync with the signed-in account without a popup. If saving fails, an inline message offers a retry.
+The app opens on **Home**: a live radar of your searches, a two-step setup guide for new accounts, the latest finds, and your searches. The Scout logo returns there while you are signed in. Desktop uses a sidebar; phones and tablets use a bottom tab bar with a central **New** button, an alerts bell, and the account menu in the header. Breakpoints and wireframes are in [docs/design-system.md](docs/design-system.md).
 
-The **Notifications** page keeps new matches and unread state in your account. Browser alerts additionally require the account’s **Allow browser alerts** preference and permission from that browser. Use **Enable browser notifications** to grant permission. These are browser notifications while Scout is open, not background push after the app closes; some mobile browsers do not support them. Email and Telegram can deliver while you are away.
+The **account menu** (sidebar footer on desktop, avatar on phones) holds the dark-mode switch, **Settings**, **Help & support** and **Log out**. Settings has four sections: appearance, notifications, search preferences and your account. The theme saves to the account; if that fails, the theme stays on the device and a message offers a retry.
 
-Turning off **Send Telegram and email alerts** pauses external delivery while the feed and enabled in-app notifications continue. A quiet first scan fills Latest finds without alerting by default. Choose **Include existing matches in my first alerts** on a search to change that behavior.
+Saves, errors and status messages all appear in one place: bottom-right on desktop, under the header on phones and tablets. They leave on their own (errors stay longer), pause while a mouse is over them, and can be dismissed.
+
+**Phone and browser notifications.** In **Settings → Notifications**, **Turn on notifications** asks the browser for permission and subscribes this device to Web Push, so new finds arrive even when Scout is closed. Each notification shows the price, marketplace, search and photo, and opens the listing. **Send a test** checks the device; **Turn off** removes it. Logging out also removes the device. Push needs HTTPS (localhost is fine for development). On iPhone and iPad, notifications work only after **Share → Add to Home Screen**. Phone users see a one-time invitation to install Scout: the browser's install prompt on Android, and the Home Screen steps on iPhone. Without push, notifications still appear while Scout is open.
+
+The server creates a VAPID key pair on first use and stores it encrypted in MongoDB, shared by the web and worker containers. To pin your own keys instead, set `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` (generate them with `npx web-push generate-vapid-keys`), and optionally `VAPID_SUBJECT` (a `mailto:` or `https:` contact). Changing keys later means each device has to turn notifications on again.
+
+The **Alerts** page keeps new finds and unread state in your account. **Phone and browser notifications** in Settings turns push off for every device at once. **Telegram and email alerts** pauses external delivery while the Alerts page keeps updating. A quiet first scan fills Finds without alerting by default. Choose **Include existing matches in my first alerts** on a search to change that behavior.
 
 ## Email and recovery
 
@@ -179,7 +185,9 @@ Never point ordinary automated tests at your production database. External deliv
 | --- | --- |
 | `src/` | React pages, mobile layouts, lazy motion and reusable UI |
 | `server/app.js` | Validated HTTP API, cookie sessions, CSRF protection and rate limiting |
-| `server/worker.js` | Search scheduling, MongoDB leases and notification retries |
+| `server/worker.js` | Search scheduling, MongoDB leases and notification retries, including Web Push |
+| `server/push.js` | VAPID keys, push-service allowlist, subscription validation and push payloads |
+| `public/sw.js`, `public/manifest.webmanifest` | Service worker for push and notification clicks; installable app manifest |
 | `server/integrations.js` | Bounded Python bridge and Telegram transport |
 | `server/mailer.js` | SMTP delivery, verification/reset emails and product alert formatting |
 | `server/logger.js` | Allowlisted operational events, stdout and bounded rotating files |
@@ -187,6 +195,7 @@ Never point ordinary automated tests at your production database. External deliv
 | `listing_monitor/bridge.py` | Per-user adapter/filter/translation execution |
 | `scripts/` | Explicit profile import and live validation |
 | `tests/` | Account, isolation, worker, import, adapter and browser behavior tests |
+| `docs/design-system.md` | Tokens, breakpoints, components and wireframes for the app UI |
 | `docs/legacy-monitor.md` | Historical standalone Python CLI reference |
 
 The Python CLI still works independently, but its file-based history is separate from the web application's MongoDB records. Stop an old single-user monitor before enabling the same searches in the web app, to avoid two independent alert streams. Existing legacy JSON listing history is not automatically imported.
@@ -195,7 +204,7 @@ The visual direction was informed by [MotionSites](https://motionsites.ai/) and 
 
 ## Support and delivery
 
-`/support` is available before login, with another entry in the app navigation. Messages go only to **hello@flow-solutions.xyz**, from **no-reply@flow-solutions.xyz**, with the customer's email as Reply-To. The confirmation includes a ticket reference and means the request is saved for delivery.
+`/support` is available before login, and as **Help & support** in the account menu. Messages go only to **hello@flow-solutions.xyz**, from **no-reply@flow-solutions.xyz**, with the customer's email as Reply-To. The confirmation includes a ticket reference and means the request is saved for delivery.
 
 Tickets are persisted in MongoDB, delivered by a separate worker loop, and retried with backoff after SMTP failures. Retries of the same browser submission reuse the ticket; simultaneous workers use a delivery lease. As with SMTP generally, a connection loss after remote acceptance can cause a duplicate on retry; a stable Message-ID helps receivers identify it. Tickets expire from the app database after 90 days; mailbox retention is separate. Keep the `worker` container running on the server. Request validation, same-origin protection and per-IP/per-email limits apply to the public form. If SMTP is unconfigured, the form gives the direct support email instead of claiming success.
 

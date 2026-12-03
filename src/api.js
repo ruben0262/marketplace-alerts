@@ -1,4 +1,5 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
+import { useToast } from './toast';
 
 export async function api(path, options = {}) {
   const response = await fetch(`/api${path}`, { ...options, credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'marketplace-alerts', ...options.headers }, body: options.body === undefined ? undefined : JSON.stringify(options.body) });
@@ -17,7 +18,7 @@ export function useResource(path, interval = 0) {
   useEffect(() => {
     let alive = true;
     const controller = new AbortController();
-    setState({ data: null, error: '', loading: true });
+    setState(current => ({ data: revision && current.data ? current.data : null, error: '', loading: !(revision && current.data) }));
     const load = async () => {
       if (document.hidden) return;
       try {
@@ -34,12 +35,20 @@ export function useResource(path, interval = 0) {
   return { ...state, refresh };
 }
 
+// Runs one request at a time and reports the outcome as a toast. The callback
+// receives notify(message, tone) for success messages; thrown errors become
+// error toasts, and a retry clears the previous error.
 export function useAction() {
-  const [busy, setBusy] = useState(false), [error, setError] = useState(''), [message, setMessage] = useState('');
-  const run = async fn => {
-    if (busy) return;
-    setBusy(true); setError(''); setMessage('');
-    try { return await fn(setMessage); } catch (e) { setError(e.message); } finally { setBusy(false); }
-  };
-  return { busy, error, message, run };
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const running = useRef(false), lastError = useRef(null);
+  const run = useCallback(async fn => {
+    if (running.current) return;
+    running.current = true; setBusy(true);
+    if (lastError.current) { toast.dismiss(lastError.current); lastError.current = null; }
+    try { return await fn((message, tone = 'success') => toast.show(tone, message)); }
+    catch (error) { if (error.name !== 'AbortError') lastError.current = toast.error(error.message); }
+    finally { running.current = false; setBusy(false); }
+  }, [toast]);
+  return { busy, run };
 }

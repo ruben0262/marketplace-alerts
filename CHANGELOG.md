@@ -6,6 +6,15 @@ All notable changes to this project are documented here. This project follows [K
 
 ### Added
 
+- Phone and browser push notifications (Web Push with VAPID). Each device can turn them on,
+  send itself a test, and turn them off in Settings. New finds arrive with price, marketplace,
+  search and photo even when Scout is closed. Keys are generated once and stored encrypted, or
+  pinned with `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY`. Endpoints are limited to the browser
+  vendors' push services, and expired subscriptions are removed automatically.
+- Installable app: web manifest, icons and service worker. Phone users get a one-time invitation
+  to install (Chrome's install prompt on Android, Home Screen steps on iPhone).
+- One message area for every save, error and status update, which clears itself.
+
 - Bandwidth-aware Vinted scanning: a short `probe_per_page` first page decides whether anything
   new exists before any full page is fetched, and pagination now stops at the first
   already-recorded product instead of always walking every configured page. Measured against
@@ -46,6 +55,13 @@ All notable changes to this project are documented here. This project follows [K
 - Fresh-clone configuration checks and generic public examples.
 
 ### Changed
+
+- Redesigned the web app for desktop, tablet and phone: Home replaces Overview, a bottom tab bar
+  and alerts bell on phones, simpler cards and rows, flat Telegram destinations, a guided search
+  editor with a live summary, and native confirmation dialogs (bottom sheets on phones).
+  See `docs/design-system.md`.
+- The Scout logo returns to Home when signed in; Help & support moved under Settings in the
+  account menu.
 
 - Consolidated the private BOXRAW alert rules onto one shared remote query per cycle to remain
   within eBay's default daily Browse API allowance.

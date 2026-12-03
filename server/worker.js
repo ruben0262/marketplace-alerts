@@ -4,11 +4,13 @@ import { decryptSecrets, scanMarketplace, sendAlert } from './integrations.js';
 import { botSecrets, findBot, migrateTelegramUser } from './telegram-bots.js';
 import { productEmail } from './mailer.js';
 import { refreshDeliveryStates } from './deliveries.js';
+import { createPushSender, pushPayload } from './push.js';
 
 const available = now => ({ $or: [{ lockUntil: { $exists: false } }, { lockUntil: { $lte: now } }] });
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-export function createWorker({ db, vault, scan = scanMarketplace, send = sendAlert, sendEmail = null, logger = { info() {}, warn() {}, error() {} } }) {
+export function createWorker({ db, vault, scan = scanMarketplace, send = sendAlert, sendEmail = null, sendPush, logger = { info() {}, warn() {}, error() {} } }) {
+  const push = createPushSender({ db, vault, ...(sendPush && { send: sendPush }) });
   const searches = db.collection('searches'), users = db.collection('users'), matches = db.collection('matches'), deliveries = db.collection('deliveries');
   let stopping = false, running;
 
@@ -39,7 +41,7 @@ export function createWorker({ db, vault, scan = scanMarketplace, send = sendAle
     }
     const notifications = products.filter(match => match.routing?.[search._id]?.inApp).map(match => ({ updateOne: {
       filter: { userId: user._id, matchId: match._id },
-      update: { $setOnInsert: { userId: user._id, matchId: match._id, title: match.title, body: `New ${match.source} match for ${search.name}`, url: match.url, source: match.source, searchName: search.name, foundAt: new Date(), readAt: null } }, upsert: true,
+      update: { $setOnInsert: { userId: user._id, matchId: match._id, title: match.title, body: `New ${match.source} match for ${search.name}`, url: match.url, source: match.source, searchName: search.name, foundAt: new Date(), readAt: null, ...(user.settings.browserNotifications !== false && { pushState: 'pending', pushRetryAt: new Date(), pushAttempts: 0 }) } }, upsert: true,
     } }));
     if (notifications.length) await db.collection('notifications').bulkWrite(notifications, { ordered: false });
   }
@@ -127,7 +129,34 @@ export function createWorker({ db, vault, scan = scanMarketplace, send = sendAle
       if (!stopping && (!didWork || pace)) await sleep(didWork ? pace : 1000);
     }
   }
+  // Phone/desktop push for new in-app notifications. Best effort with a short
+  // retry window: an alert that arrives hours late is no longer useful.
+  async function deliverPushNext() {
+    const now = new Date(), lockToken = token(), notifications = db.collection('notifications');
+    const job = await notifications.findOneAndUpdate({ pushState: 'pending', pushRetryAt: { $lte: now }, ...available(now) },
+      { $set: { lockToken, lockUntil: new Date(Date.now() + 60000) } }, { sort: { pushRetryAt: 1 }, returnDocument: 'after' });
+    if (!job) return false;
+    const lock = { _id: job._id, lockToken }, attempts = (job.pushAttempts || 0) + 1;
+    try {
+      const user = await users.findOne({ _id: job.userId }, { projection: { settings: 1 } });
+      if (!user || user.settings?.browserNotifications === false || job.readAt) {
+        await notifications.updateOne(lock, { $set: { pushState: 'skipped' } });
+      } else {
+        const result = await push.deliver(job.userId, pushPayload(job, await matches.findOne({ _id: job.matchId }, { projection: { price: 1, currency: 1, image: 1 } })));
+        if (!result.targets) await notifications.updateOne(lock, { $set: { pushState: 'none' } });
+        else if (result.delivered || !result.failed || attempts >= 4) await notifications.updateOne(lock, { $set: { pushState: result.delivered ? 'sent' : 'failed', pushAttempts: attempts } });
+        else await notifications.updateOne(lock, { $set: { pushAttempts: attempts, pushRetryAt: new Date(Date.now() + 30000 * attempts) } });
+        if (result.targets) logger.info(result.delivered ? 'push.sent' : 'push.failed', { userId: job.userId.toString(), devices: result.targets, delivered: result.delivered, attempt: attempts });
+      }
+    } catch (error) {
+      logger.warn('push.failed', { userId: job.userId.toString(), errorName: error.name, attempt: attempts });
+      await notifications.updateOne(lock, { $set: attempts >= 4 ? { pushState: 'failed', pushAttempts: attempts } : { pushAttempts: attempts, pushRetryAt: new Date(Date.now() + 30000 * attempts) } });
+    } finally {
+      await notifications.updateOne(lock, { $unset: { lockToken: '', lockUntil: '' } });
+    }
+    return true;
+  }
   const deliverSupport = () => deliverSupportTicket(db, sendEmail, logger);
   // Slow marketplace requests no longer block notifications already in the outbox.
-  return { scanNext, deliverNext, deliverSupport, start() { running ||= Promise.all([loop(scanNext, 0), loop(deliverNext, 1200), ...(sendEmail ? [loop(deliverSupport, 1200)] : [])]); }, async stop() { stopping = true; await running; } };
+  return { scanNext, deliverNext, deliverPushNext, deliverSupport, start() { running ||= Promise.all([loop(scanNext, 0), loop(deliverNext, 1200), loop(deliverPushNext, 250), ...(sendEmail ? [loop(deliverSupport, 1200)] : [])]); }, async stop() { stopping = true; await running; } };
 }

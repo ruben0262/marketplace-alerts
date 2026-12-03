@@ -1,77 +1,205 @@
-import { useState, lazy, Suspense } from 'react';
-import { Routes, Route, Navigate, NavLink, Link, useNavigate, useLocation } from 'react-router-dom';
+import { lazy, Suspense, useState } from 'react';
+import { Routes, Route, Navigate, NavLink, Link, useLocation, useSearchParams } from 'react-router-dom';
 import { m } from 'framer-motion';
-import { LifeBuoy, LayoutDashboard, Search, Layers3, Plus, ArrowUpRight, Send, Check, SlidersHorizontal, Menu, X, Bell, Radio, ArrowRight } from 'lucide-react';
-import { useSession } from './main';
+import { House, Search, Plus, ShoppingBag, Bell, Plug, Check, BellRing, ChevronRight, Download, ArrowRight } from 'lucide-react';
+import { useSession, displayName } from './session';
 import { api, useResource, useAction } from './api';
-import { BrandLogo, Logo, Spinner, Notice, PageHead, Empty, MatchCard, Pill, fade } from './ui';
-import { Searches, SearchEditor } from './searches';
-import Notifications, { NotificationsProvider, useNotifications } from './notifications';
-
+import { BrandLogo, Logo, Loading, LoadError, PageHeader, SectionHeader, EmptyState, MatchCard, Segmented, Status, relative, fade } from './ui';
+import { Searches, SearchEditor, searchHealth } from './searches';
+import Alerts, { NotificationsProvider, useNotifications, openInstallHelp } from './notifications';
+import { InstallSheet } from './install';
+import { useInstall } from './pwa';
+import { usePushDevice } from './push';
 import AccountMenu from './account-menu';
-import './workspace.css';
 
 const Support = lazy(() => import('./support'));
 const Settings = lazy(() => import('./settings'));
 const Connections = lazy(() => import('./settings').then(module => ({ default: module.Connections })));
+
 const navigation = [
-  { to: '/app', title: 'Overview', icon: LayoutDashboard, end: true },
-  { to: '/app/searches', title: 'My searches', icon: Search },
-  { to: '/app/matches', title: 'Latest finds', icon: Layers3 },
-  { to: '/app/notifications', title: 'Notifications', icon: Bell },
-  { to: '/app/connections', title: 'Connections', icon: Radio },
-  { to: '/app/support', title: 'Support', icon: LifeBuoy },
+  { to: '/app', label: 'Home', icon: House, end: true },
+  { to: '/app/searches', label: 'Searches', icon: Search },
+  { to: '/app/matches', label: 'Finds', icon: ShoppingBag },
+  { to: '/app/notifications', label: 'Alerts', icon: Bell, unread: true },
+  { to: '/app/connections', label: 'Connections', icon: Plug },
 ];
+const tabs = [navigation[0], navigation[1], { to: '/app/searches/new', label: 'New', name: 'New search', icon: Plus, create: true }, navigation[2], navigation[4]];
+const count = value => value > 99 ? '99+' : value;
 
 export default function AppPages() {
   return <NotificationsProvider><Workspace /></NotificationsProvider>;
 }
+
+function InstallLink() {
+  const install = useInstall();
+  if (!install.canPrompt || install.standalone) return null;
+  return <button type="button" className="side-install" onClick={() => install.prompt()}><Download size={18} /> Install the Scout app</button>;
+}
+
 function Workspace() {
-  const { user, setUser } = useSession(), navigate = useNavigate(), location = useLocation(), notifications = useNotifications();
-  const [menu, setMenu] = useState(false), action = useAction();
+  const location = useLocation(), notifications = useNotifications();
   const unread = notifications.data?.unreadCount || 0;
-  return <div className="app-layout">
-    <div className="mobile-bar"><Logo /><button className="icon-button" aria-label={menu ? 'Close navigation' : 'Open navigation'} aria-expanded={menu} onClick={() => setMenu(value => !value)}>{menu ? <X /> : <Menu />}</button></div>
-    {menu && <button aria-label="Close navigation overlay" className="sidebar-backdrop" onClick={() => setMenu(false)} />}
-    <aside className={`sidebar ${menu ? 'open' : ''}`}><Logo />
-      <nav aria-label="App navigation">{navigation.map(item => <NavLink key={item.to} to={item.to} end={item.end} onClick={() => setMenu(false)}><item.icon size={19} />{item.title}{item.title === 'Notifications' && !!unread && <span className="notification-badge" aria-label={`${unread} unread`}>{unread > 99 ? '99+' : unread}</span>}</NavLink>)}</nav>
-      <div className="sidebar-bottom"><AccountMenu name={user.email?.split('@')[0] || user.username} closeNavigation={() => setMenu(false)} action={action} logout={() => action.run(async () => { await api('/auth/logout', { method: 'POST' }); setUser(null); navigate('/'); })} /></div>
+  const editing = /^\/app\/searches\/(new|[^/]+\/edit)$/.test(location.pathname);
+  return <div className={`shell ${editing ? 'is-editing' : ''}`}>
+    <aside className="sidebar">
+      <Logo />
+      <nav aria-label="App navigation" className="side-nav">
+        {navigation.map(item => <NavLink key={item.to} to={item.to} end={item.end}>
+          <item.icon size={20} aria-hidden="true" /><span>{item.label}</span>
+          {item.unread && unread > 0 && <span className="count" aria-label={`${unread} unread`}>{count(unread)}</span>}
+        </NavLink>)}
+      </nav>
+      <div className="sidebar-foot"><InstallLink /><AccountMenu placement="up" /></div>
     </aside>
-    <div className="workspace"><header className="workspace-top"><span>YOUR SPACE <span>/</span> {navigation.find(item => item.end ? location.pathname === item.to : location.pathname.startsWith(item.to))?.title || (location.pathname === '/app/settings' ? 'Account & preferences' : 'New search')}</span><Link className="quiet-link" to="/">Back to Scout <ArrowUpRight size={14} /></Link></header>
-      <main id="main" tabIndex={-1} className="workspace-main"><m.div key={location.pathname} {...fade}><Suspense fallback={<Spinner />}><Routes>
-        <Route index element={<Dashboard />} />
-        <Route path="searches" element={<Searches />} />
-        <Route path="searches/new" element={<SearchEditor />} />
-        <Route path="searches/:id/edit" element={<SearchEditor />} />
-        <Route path="matches" element={<Matches />} />
-        <Route path="connections" element={<Connections />} />
-        <Route path="notifications" element={<Notifications />} />
-        <Route path="support" element={<Support inApp />} />
-        <Route path="settings" element={['#vinted', '#ebay', '#telegram'].includes(location.hash) ? <Navigate replace to={`/app/connections?tab=${location.hash.slice(1)}`} /> : <Settings />} />
-        <Route path="*" element={<Empty title="Nothing here yet" text="Let’s head back to your overview." action="Your overview" to="/app" />} />
-      </Routes></Suspense></m.div></main>
-      <footer className="workspace-footer"><span><Radio size={13} /> Made for your next great find.</span><span>Scout · Marketplace alerts</span></footer>
-    </div>
+    <header className="topbar">
+      <Logo />
+      <div className="topbar-actions">
+        <NavLink to="/app/notifications" className="icon-button bell" aria-label={unread ? `Alerts, ${unread} unread` : 'Alerts'}><Bell size={22} aria-hidden="true" />{unread > 0 && <span className="count" aria-hidden="true">{count(unread)}</span>}</NavLink>
+        <AccountMenu placement="down" />
+      </div>
+    </header>
+    <main id="main" tabIndex={-1} className="main"><m.div key={location.pathname} {...fade}><Suspense fallback={<Loading />}><Routes>
+      <Route index element={<Home />} />
+      <Route path="searches" element={<Searches />} />
+      <Route path="searches/new" element={<SearchEditor />} />
+      <Route path="searches/:id/edit" element={<SearchEditor />} />
+      <Route path="matches" element={<Finds />} />
+      <Route path="connections" element={<Connections />} />
+      <Route path="notifications" element={<Alerts />} />
+      <Route path="support" element={<Support inApp />} />
+      <Route path="settings" element={['#vinted', '#ebay', '#telegram'].includes(location.hash) ? <Navigate replace to={`/app/connections?tab=${location.hash.slice(1)}`} /> : <Settings />} />
+      <Route path="*" element={<EmptyState title="This page doesn’t exist" text="It may have moved. Your searches and finds are safe." action="Go to Home" to="/app" />} />
+    </Routes></Suspense></m.div></main>
+    <nav aria-label="App navigation" className="tabbar">
+      {tabs.map(item => <NavLink key={item.to} to={item.to} end={item.end || item.create} className={item.create ? 'tab-create' : ''} aria-label={item.name}>
+        <span className="tab-icon"><item.icon size={item.create ? 24 : 22} aria-hidden="true" /></span><span className="tab-label">{item.label}</span>
+      </NavLink>)}
+    </nav>
+    <InstallSheet />
   </div>;
 }
 
-function Dashboard() {
-  const { user } = useSession(), { data, error, loading } = useResource('/dashboard', 15000);
-  const verifiedBots = (user.telegramBots || []).filter(bot => bot.connection?.ok).length;
-  if (loading) return <Spinner />;
-  return <><PageHead eyebrow="YOUR NEXT FIND STARTS HERE" title={`Hey, ${user.email?.split('@')[0] || user.username}.`} description="Here’s what’s on your radar."><Link className="button primary" to="/app/searches/new"><Plus size={18} /> New search</Link></PageHead><Notice error={error} />{data && <><div className="welcome-banner"><div><span className="eyebrow">YOUR NEXT GOOD THING IS OUT THERE</span><h2>Let’s keep an eye out.</h2><p>{data.activeSearches ? `${data.activeSearches} active ${data.activeSearches === 1 ? 'search is' : 'searches are'} keeping watch for your next find.` : 'Create your first search. We’ll take it from there.'}</p><Link to="/app/searches/new" className="text-link">Put something on your radar <ArrowUpRight size={17} /></Link></div><div className="banner-radar"><Radio size={110} strokeWidth={.7} /><span className="banner-dot" /></div></div><div className="stats-grid">{[{ title: 'Active searches', value: data.activeSearches, icon: Search, sub: `${data.totalSearches} searches in your workspace` }, { title: 'Matching finds', value: data.totalMatches, icon: Layers3, sub: 'Collected across your marketplaces' }, { title: 'Alerts delivered', value: data.delivered, icon: Send, sub: verifiedBots ? `${verifiedBots} verified destination${verifiedBots === 1 ? '' : 's'}` : 'Connect a destination to get alerts' }].map(s => <div className="stat-card" key={s.title}><div><span>{s.title}</span><s.icon size={19} /></div><strong>{s.value}</strong><p>{s.sub}</p></div>)}</div>{(!data.totalSearches || !verifiedBots) && <section className="setup-strip"><div><span className="setup-symbol"><SlidersHorizontal size={21} /></span><div><h3>A little setup. A lot of good finds.</h3><p>Make Scout feel like yours in two simple steps.</p></div></div><Link to="/app/searches/new" className={data.totalSearches ? 'complete' : ''}><span>{data.totalSearches ? <Check size={14} /> : '1'}</span> Create a search <ArrowRight size={15} /></Link><Link to="/app/connections?tab=telegram" className={verifiedBots > 0 ? 'complete' : ''}><span>{verifiedBots > 0 ? <Check size={14} /> : '2'}</span> Add a destination <ArrowRight size={15} /></Link></section>}<section className="dashboard-finds"><div className="section-top"><div><h2>Fresh on your radar</h2><p>Your latest matching listings, all in one place.</p></div><Link className="text-link" to="/app/matches">All finds <ArrowUpRight size={16} /></Link></div>{data.latest.length ? <div className="match-grid">{data.latest.map(item => <MatchCard item={item} key={item._id} />)}</div> : <Empty title="The good finds are coming." text={data.totalSearches ? 'Your first scan will build your feed. You can check its progress in My searches.' : 'Start with something you’ve had your eye on. Your matches will land right here.'} action={data.totalSearches ? 'View my searches' : 'Create your first search'} to={data.totalSearches ? '/app/searches' : '/app/searches/new'} />}</section><div className="marketplace-summary"><h3>Your marketplaces</h3><Link to="/app/connections?tab=vinted"><BrandLogo source="vinted" /><div><strong>Vinted</strong><small>{user.settings.vintedRegions.length} selected region(s)</small></div><Pill ok>Included</Pill></Link><Link to="/app/connections?tab=ebay"><BrandLogo source="ebay" /><div><strong>eBay</strong><small>{user.configured.ebayClientId && user.configured.ebayClientSecret ? 'Your own application keys' : 'Add your production keys to search'}</small></div><Pill ok={user.configured.ebayClientId && user.configured.ebayClientSecret}>{user.configured.ebayClientId && user.configured.ebayClientSecret ? 'Configured' : 'Optional'}</Pill></Link></div></>}</>;
+const greeting = () => { const hour = new Date().getHours(); return hour < 5 ? 'Good evening' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'; };
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 'es'}`;
+
+function RadarCard({ data, searches }) {
+  const lastCheck = searches.map(search => search.lastRunAt).filter(Boolean).sort().at(-1);
+  const issues = searches.filter(search => search.active && searchHealth(search).tone === 'warn').length;
+  const state = !data.totalSearches ? 'idle' : data.activeSearches ? 'live' : 'paused';
+  const title = state === 'live' ? `Watching ${plural(data.activeSearches, 'search')}` : state === 'paused' ? 'All searches are paused' : 'Nothing on the radar yet';
+  const detail = state === 'live' ? issues ? `${issues === 1 ? 'One search needs' : `${issues} searches need`} attention.` : lastCheck ? `Last check ${relative(lastCheck).toLowerCase()}.` : 'The first check is starting.'
+    : state === 'paused' ? 'Resume a search to start checking again.' : 'Create a search and Scout checks for new listings every few minutes.';
+  return <section className={`radar-card is-${state}`} aria-labelledby="radar-title">
+    <div className="radar" aria-hidden="true"><span className="radar-sweep" /><i /><i /><i /></div>
+    <div className="radar-copy">
+      <p className="radar-state"><span className="live-dot" />{state === 'live' ? 'Live' : state === 'paused' ? 'Paused' : 'Not started'}</p>
+      <h2 id="radar-title">{title}</h2>
+      <p>{detail}</p>
+    </div>
+    <dl className="radar-stats">
+      <div><dt>Finds</dt><dd>{data.totalMatches.toLocaleString()}</dd></div>
+      <div><dt>Alerts sent</dt><dd>{data.delivered.toLocaleString()}</dd></div>
+      <div><dt>Searches</dt><dd>{data.activeSearches}<small>/{data.totalSearches}</small></dd></div>
+    </dl>
+  </section>;
 }
 
-function Matches() {
-  const [source, setSource] = useState(''), [search, setSearch] = useState('');
-  const saved = useResource('/searches');
-  return <><PageHead eyebrow="THE GOOD STUFF, ALL TOGETHER" title="Latest finds" description="Everything that caught your radar. Open a listing to take a closer look." /><div className="filter-bar"><div className="segmented" aria-label="Filter by marketplace">{[['', 'All finds'], ['vinted', 'Vinted'], ['ebay', 'eBay']].map(([v, label]) => <button key={v} className={source === v ? 'selected' : ''} aria-pressed={source === v} onClick={() => setSource(v)}>{label}</button>)}</div><label className="select-inline"><Search size={17} /><select aria-label="Filter by search" value={search} onChange={e => setSearch(e.target.value)}><option value="">All searches</option>{saved.data?.searches.map(s => <option key={s._id} value={s._id}>{s.name}</option>)}</select></label></div><MatchesFeed key={`${source}:${search}`} source={source} search={search} /></>;
+function Setup({ hasSearch, user }) {
+  const device = usePushDevice();
+  const telegram = (user.telegramBots || []).some(bot => bot.connection?.ok);
+  const hasDestination = telegram || device.devices > 0 || device.subscribed;
+  if (device.loading || (hasSearch && hasDestination)) return null;
+  const done = [hasSearch, hasDestination].filter(Boolean).length;
+  const alertsAction = device.support === 'install'
+    ? <button type="button" className="button secondary small" onClick={openInstallHelp}>Show me how</button>
+    : device.support === 'ready' && device.permission !== 'denied'
+      ? <Link className="button secondary small" to="/app/settings#notifications">Turn on</Link>
+      : <Link className="button secondary small" to="/app/connections?tab=telegram">Use Telegram</Link>;
+  return <section className="setup" aria-labelledby="setup-title">
+    <div className="setup-head">
+      <div><h2 id="setup-title">Finish setting up</h2><p>{done} of 2 done</p></div>
+      <div className="progress" aria-hidden="true"><i style={{ width: `${done * 50}%` }} /></div>
+    </div>
+    <ol className="setup-steps">
+      <li className={hasSearch ? 'is-done' : ''}><span className="step-mark" aria-hidden="true">{hasSearch ? <Check size={16} /> : <Search size={18} />}</span><div><strong>Create your first search</strong><p>Tell Scout what you’re looking for and your budget.</p></div>{!hasSearch && <Link className="button primary small" to="/app/searches/new">Create</Link>}</li>
+      <li className={hasDestination ? 'is-done' : ''}><span className="step-mark" aria-hidden="true">{hasDestination ? <Check size={16} /> : <BellRing size={18} />}</span><div><strong>Get alerts on your phone</strong><p>{device.support === 'install' ? 'Add Scout to your Home Screen, then turn on notifications.' : 'Turn on notifications, or send finds to a Telegram chat.'}</p></div>{!hasDestination && alertsAction}</li>
+    </ol>
+  </section>;
 }
-function MatchesFeed({ source, search }) {
+
+const ideas = [
+  { image: 'leather-jacket', query: 'leather jacket', max: 60, label: 'Leather jacket' },
+  { image: 'film-camera', query: '35mm film camera', max: 100, label: '35mm film camera' },
+  { image: 'sneakers', query: 'running trainers', max: 80, label: 'Running trainers' },
+];
+function Ideas() {
+  return <section aria-labelledby="ideas-title">
+    <SectionHeader id="ideas-title" title="Start with an idea" />
+    <div className="ideas">{ideas.map(idea => <Link key={idea.image} className="idea" to={`/app/searches/new?query=${encodeURIComponent(idea.query)}&max=${idea.max}`}>
+      <img src={`/landing/${idea.image}.webp`} alt="" loading="lazy" />
+      <span className="idea-text"><strong>{idea.label}</strong><small>Up to {idea.max}</small></span>
+      <span className="idea-go" aria-hidden="true"><ArrowRight size={18} /></span>
+    </Link>)}</div>
+  </section>;
+}
+
+function SearchRow({ search }) {
+  const health = searchHealth(search);
+  return <Link className="search-row" to={`/app/searches/${search._id}/edit`}>
+    <span className="search-row-sources">{search.sources.map(source => <BrandLogo key={source} source={source} />)}</span>
+    <span className="search-row-text"><strong>{search.name}</strong><small>{search.query}</small></span>
+    <Status tone={health.tone}>{health.short}</Status>
+    <ChevronRight className="search-row-chevron" size={18} aria-hidden="true" />
+  </Link>;
+}
+
+function Home() {
+  const { user } = useSession();
+  const dashboard = useResource('/dashboard', 15000), saved = useResource('/searches', 30000);
+  const data = dashboard.data, searches = saved.data?.searches || [];
+  return <div className="home">
+    <PageHeader title={`${greeting()}, ${displayName(user)}`}><Link className="button primary hide-mobile" to="/app/searches/new"><Plus size={18} /> New search</Link></PageHeader>
+    {!data ? dashboard.error ? <LoadError message={dashboard.error} retry={dashboard.refresh} /> : <Loading /> : <>
+      <RadarCard data={data} searches={searches} />
+      <Setup hasSearch={data.totalSearches > 0} user={user} />
+      {data.latest.length ? <section aria-labelledby="latest-title">
+        <SectionHeader id="latest-title" title="Latest finds" to="/app/matches" action="See all" />
+        <div className="finds-grid">{data.latest.map(item => <MatchCard key={item._id} item={item} />)}</div>
+      </section> : data.totalSearches ? <EmptyState icon={Search} title="Scout is looking" text="Matching listings appear here after the first check. It usually takes a few minutes." /> : <Ideas />}
+      {searches.length > 0 && <section aria-labelledby="your-searches-title">
+        <SectionHeader id="your-searches-title" title="Your searches" to="/app/searches" action="Manage" />
+        <div className="search-rows">{searches.slice(0, 4).map(search => <SearchRow key={search._id} search={search} />)}</div>
+      </section>}
+    </>}
+  </div>;
+}
+
+function Finds() {
+  const [params, setParams] = useSearchParams();
+  const source = params.get('source') || '', search = params.get('search') || '';
+  const saved = useResource('/searches');
+  const update = (key, value) => { const next = new URLSearchParams(params); if (value) next.set(key, value); else next.delete(key); setParams(next, { replace: true }); };
+  return <>
+    <PageHeader title="Finds" description="Every listing that matched your searches, newest first." />
+    <div className="toolbar">
+      <Segmented label="Filter by marketplace" options={[['', 'All'], ['vinted', 'Vinted'], ['ebay', 'eBay']]} value={source} onChange={value => update('source', value)} />
+      <select className="select" aria-label="Filter by search" value={search} onChange={event => update('search', event.target.value)}><option value="">All searches</option>{saved.data?.searches.map(s => <option key={s._id} value={s._id}>{s.name}</option>)}</select>
+    </div>
+    <FindsFeed key={`${source}:${search}`} source={source} search={search} />
+  </>;
+}
+
+function FindsFeed({ source, search }) {
   const query = new URLSearchParams({ ...(source && { source }), ...(search && { search }) });
-  const { data, error, loading } = useResource(`/matches?${query}`, 15000), [older, setOlder] = useState([]), [cursor, setCursor] = useState(undefined), action = useAction();
+  const { data, error, loading, refresh } = useResource(`/matches?${query}`, 15000), action = useAction();
+  const [older, setOlder] = useState([]), [cursor, setCursor] = useState(undefined);
   const rows = [...new Map([...(data?.matches || []), ...older].map(row => [row._id, row])).values()];
   const next = cursor === undefined ? data?.nextCursor : cursor;
-  if (loading) return <Spinner />;
-  return <><Notice error={error || action.error} />{rows.length ? <><div className="match-grid">{rows.map(item => <MatchCard key={item._id} item={item} />)}</div>{next && <button className="button secondary load-more" disabled={action.busy} onClick={() => action.run(async () => { const result = await api(`/matches?${query}&before=${next}`); setOlder(o => [...o, ...result.matches]); setCursor(result.nextCursor); })}>{action.busy ? 'Loading…' : 'Load more finds'}</button>}</> : <Empty icon={Layers3} title="A little quiet on the radar." text="Matching listings will appear here after a successful scan. Fine-tune your searches or try a broader search." action="See my searches" to="/app/searches" />}</>;
+  if (loading) return <Loading />;
+  if (error && !data) return <LoadError message={error} retry={refresh} />;
+  if (!rows.length) return <EmptyState icon={ShoppingBag} title={source || search ? 'Nothing here yet' : 'No finds yet'} text={source || search ? 'Try another marketplace or search.' : 'Listings that match your searches appear here after a check. Broader words or a higher budget find more.'} action="View your searches" to="/app/searches" />;
+  return <>
+    <div className="finds-grid">{rows.map(item => <MatchCard key={item._id} item={item} />)}</div>
+    {next && <button className="button secondary load-more" disabled={action.busy} onClick={() => action.run(async () => { const result = await api(`/matches?${query}&before=${next}`); setOlder(o => [...o, ...result.matches]); setCursor(result.nextCursor); })}>Show more finds</button>}
+  </>;
 }

@@ -1,45 +1,108 @@
-import { BrandLogo } from './ui';
-import { useState, useEffect } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Search, Plus, ArrowLeft, ArrowUpRight, Pause, Play, Pencil, Trash2, RefreshCw, LockKeyhole, SlidersHorizontal, ChevronDown, Check } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Plus, ArrowLeft, Pencil, Trash2, RefreshCw, LockKeyhole, SlidersHorizontal, ChevronDown, Check, Banknote, Clock, Tag, Ban, Bell, Mail, ShoppingBag } from 'lucide-react';
 import { api, useResource, useAction } from './api';
-import { useSession } from './main';
-import { PageHead, Spinner, Notice, Empty, Field, Submit, Pill, relative } from './ui';
-import './telegram.css';
+import { useSession } from './session';
+import { BrandLogo, PageHeader, Loading, LoadError, EmptyState, Field, Submit, Switch, Status, ConfirmDialog, relative, sourceName } from './ui';
 
+const ages = [[1, 'Last hour'], [6, '6 hours'], [24, '24 hours'], [72, '3 days'], [168, '7 days'], [null, 'Any time']];
+const ageLabel = hours => hours === null || hours === undefined ? 'Any age' : hours === 1 ? 'Last hour' : hours < 48 ? `Last ${hours} hours` : `Last ${Math.round(hours / 24)} days`;
+const budget = (min, max) => min === null && max === null ? null : min === null ? `Up to ${max}` : max === null ? `From ${min}` : `${min} to ${max}`;
 const destinationNames = (ids = [], bots = []) => bots.filter(bot => ids.includes(bot.id)).map(bot => bot.name);
-const destinationSummary = (ids, bots) => {
-  const names = destinationNames(ids, bots);
-  return names.length ? `Telegram → ${names.join(', ')}` : 'No Telegram destinations';
-};
 
-function DestinationPicker({ bots, selected, onChange, notifications }) {
-  return <fieldset className="destination-picker"><legend>Send alerts to</legend><p>Choose any of your Telegram destinations. Leave them unchecked if you don’t want Telegram alerts.</p>
-    {bots.length ? <div className="destination-options">{bots.map(bot => <label className={`destination-option ${selected.includes(bot.id) ? 'selected' : ''}`} key={bot.id}>
-      <input type="checkbox" aria-label={bot.name} checked={selected.includes(bot.id)} onChange={e => onChange(e.target.checked ? [...selected, bot.id] : selected.filter(id => id !== bot.id))} />
-      <span><strong>{bot.name}</strong><small>{bot.connection?.ok ? 'Verified destination' : 'Not verified — send a test in Settings'}</small></span>
-    </label>)}</div> : <p>No destinations yet. <Link className="text-link" to="/app/connections?tab=telegram">Add a Telegram destination <ArrowUpRight size={13} /></Link></p>}
-    <p className="destination-summary">{destinationSummary(selected, bots)}</p>
-    {!notifications && <p>Telegram and email alerts are paused in <Link to="/app/settings#preferences">Preferences</Link>. Your selection will be saved for when you turn them back on.</p>}
-  </fieldset>;
+// One reading of a search's health, shared by Home and My searches.
+export function searchHealth(search) {
+  if (!search.active) return { tone: 'off', short: 'Paused' };
+  const statuses = Object.values(search.statuses || {});
+  if (statuses.some(status => !status.ok)) return { tone: 'warn', short: 'Needs attention' };
+  if (!search.lastRunAt) return { tone: 'off', short: 'Starting' };
+  return { tone: 'good', short: 'Active' };
+}
+
+function AlertRoutes({ search, bots }) {
+  const telegram = destinationNames(search.telegramBotIds, bots);
+  const routes = [search.inAppNotifications !== false && ['app', 'Scout app'], search.emailAlerts && ['email', 'Email'], ...telegram.map(name => ['telegram', name])].filter(Boolean);
+  return <div className="routes"><span className="routes-label">Alerts</span>{routes.length ? <ul>{routes.map(([kind, name], index) => <li key={`${kind}${index}`}>{kind === 'app' ? <Bell size={15} aria-hidden="true" /> : kind === 'email' ? <Mail size={15} aria-hidden="true" /> : <img className="routes-telegram" src="/brands/telegram.svg" alt="Telegram" />}<span>{name}</span></li>)}</ul> : <span className="routes-none">Saved to Finds only</span>}</div>;
+}
+
+function SearchCard({ search, bots, busy, act, onDelete }) {
+  const statuses = Object.entries(search.statuses || {});
+  const facts = [
+    budget(search.minPrice, search.maxPrice) && [Banknote, budget(search.minPrice, search.maxPrice)],
+    [Clock, ageLabel(search.maxAgeHours)],
+    search.requiredBrands.length > 0 && [Tag, search.requiredBrands.join(', ')],
+    search.excludedSizes.length > 0 && [Ban, `Not ${search.excludedSizes.join(', ')}`],
+  ].filter(Boolean);
+  return <article className={`search-card ${search.active ? '' : 'is-paused'}`} aria-label={search.name}>
+    <div className="search-card-head">
+      <div className="search-card-title"><Link to={`/app/searches/${search._id}/edit`}><h2>{search.name}</h2></Link><p>{search.query}</p></div>
+      <div className="state-toggle"><span aria-hidden="true">{search.active ? 'Active' : 'Paused'}</span><button type="button" role="switch" className="switch" aria-checked={search.active} aria-label={`${search.name} active`} disabled={busy} onClick={() => act(`/searches/${search._id}`, 'PATCH', { active: !search.active }, search.active ? `${search.name} is paused.` : `${search.name} is active again.`)} /></div>
+    </div>
+    <ul className="facts">
+      <li className="facts-sources">{search.sources.map(source => <BrandLogo key={source} source={source} decorative={false} />)}</li>
+      {facts.map(([Icon, text]) => <li key={text}><Icon size={16} aria-hidden="true" />{text}</li>)}
+    </ul>
+    <AlertRoutes search={search} bots={bots} />
+    <div className="health">
+      {!search.lastRunAt && !statuses.length ? <Status tone="off">Waiting for the first check</Status> : statuses.map(([source, status]) => <Status key={source} tone={status.ok ? 'good' : 'warn'}>{statuses.length > 1 && `${sourceName(source)}: `}{status.message}</Status>)}
+      {search.lastRunAt && <span className="health-time">Checked {relative(search.lastRunAt).toLowerCase()}</span>}
+    </div>
+    <div className="search-card-foot">
+      <Link className="text-link" to={`/app/matches?search=${search._id}`}><ShoppingBag size={16} aria-hidden="true" /> See finds</Link>
+      <div className="search-actions">
+        <button className="icon-button" disabled={busy || !search.active} aria-label={`Check ${search.name} now`} title="Check now" onClick={() => act(`/searches/${search._id}/run`, 'POST')}><RefreshCw size={18} /></button>
+        <Link className="icon-button" aria-label={`Edit ${search.name}`} title="Edit" to={`/app/searches/${search._id}/edit`}><Pencil size={18} /></Link>
+        <button className="icon-button danger" aria-label={`Delete ${search.name}`} title="Delete" onClick={onDelete}><Trash2 size={18} /></button>
+      </div>
+    </div>
+  </article>;
 }
 
 export function Searches() {
   const { data, error, loading, refresh } = useResource('/searches', 12000), action = useAction();
-  const [deleting, setDeleting] = useState('');
+  const [deleting, setDeleting] = useState(null);
   const { user } = useSession();
-  const act = (path, method, body) => action.run(async setMessage => { const result = await api(path, { method, body }); setMessage(result.message || 'Search updated.'); setDeleting(''); refresh(); });
-  if (loading) return <Spinner />;
-  return <><PageHead eyebrow="YOUR TASTE. YOUR RULES." title="My searches" description="Your searches, filters and notification destinations."><Link className="button primary" to="/app/searches/new"><Plus size={18} /> New search</Link></PageHead><Notice error={error || action.error} message={action.message} />{data?.searches.length ? <div className="search-list">{data.searches.map(search => <article className="search-card" key={search._id}><div className="search-card-top"><span className="search-symbol"><Search size={24} /></span><div className="search-title"><Link to={`/app/searches/${search._id}/edit`}><h2>{search.name}</h2></Link><p>“{search.query}”</p></div><Pill ok={search.active}>{search.active ? 'Active' : 'Paused'}</Pill></div><div className="search-chips">{search.sources.map(source => <span key={source} className={`source-chip ${source}`}><BrandLogo source={source} decorative={false} /></span>)}{search.maxPrice !== null && <span>Up to {search.maxPrice} · local currency</span>}{search.requiredBrands.map(b => <span key={b}>{b}</span>)}{search.excludedSizes.length > 0 && <span>Exclude sizes: {search.excludedSizes.join(', ')}</span>}</div><p className="search-destinations">{[search.inAppNotifications !== false && 'In-app notifications', search.emailAlerts && 'Email', destinationSummary(search.telegramBotIds, user.telegramBots)].filter(Boolean).join(' · ')}</p><div className="scan-status">{Object.entries(search.statuses || {}).map(([source, status]) => <p key={source} className={status.ok ? '' : 'scan-error'}><span className={status.ok ? 'status-dot' : 'status-dot warn'} /><strong>{source === 'vinted' ? 'Vinted' : 'eBay'}:</strong> {status.message}</p>)}{!search.lastRunAt && <p>Waiting for the first scan. New results will appear in Latest finds.</p>}</div><div className="search-card-footer"><span>{search.lastRunAt ? `Last scan ${relative(search.lastRunAt).toLowerCase()}` : 'Ready for its first look'}</span><div className="search-actions"><button className="icon-button" disabled={action.busy || !search.active} aria-label={`Scan ${search.name} now`} title="Scan now" onClick={() => act(`/searches/${search._id}/run`, 'POST')}><RefreshCw size={17} /></button><button className="icon-button" disabled={action.busy} aria-label={`${search.active ? 'Pause' : 'Resume'} ${search.name}`} title={search.active ? 'Pause' : 'Resume'} onClick={() => act(`/searches/${search._id}`, 'PATCH', { active: !search.active })}>{search.active ? <Pause size={17} /> : <Play size={17} />}</button><Link className="icon-button" aria-label={`Edit ${search.name}`} title="Edit search" to={`/app/searches/${search._id}/edit`}><Pencil size={17} /></Link><button className="icon-button danger" aria-label={`Delete ${search.name}`} title="Delete search" onClick={() => setDeleting(search._id)}><Trash2 size={17} /></button></div></div>{deleting === search._id && <div className="confirm-delete" role="alert"><p>Delete “{search.name}”? Its existing finds will stay in your feed.</p><button className="button small danger-button" disabled={action.busy} onClick={() => act(`/searches/${search._id}`, 'DELETE')}>Delete search</button><button className="button small secondary" onClick={() => setDeleting('')}>Keep search</button></div>}</article>)}</div> : !error && <Empty title="What’s on your wish list?" text="Start with a product, a brand, or a little obsession. Scout will keep an eye out for you." action="Create your first search" to="/app/searches/new" />}</>;
+  const act = (path, method, body, message) => action.run(async notify => { const result = await api(path, { method, body }); notify(message || result.message || 'Search updated.'); setDeleting(null); refresh(); });
+  if (loading) return <Loading />;
+  return <>
+    <PageHeader title="My searches" description="Scout checks each active search for new listings.">{data?.searches.length > 0 && <Link className="button primary hide-mobile" to="/app/searches/new"><Plus size={18} /> New search</Link>}</PageHeader>
+    {error && !data ? <LoadError message={error} retry={refresh} /> : data?.searches.length ? <div className="search-grid">{data.searches.map(search => <SearchCard key={search._id} search={search} bots={user.telegramBots || []} busy={action.busy} act={act} onDelete={() => setDeleting(search)} />)}</div>
+      : <EmptyState title="What’s on your wish list?" text="Tell Scout what you’re looking for. It checks Vinted for you and lets you know when something new appears." action="Create your first search" to="/app/searches/new" />}
+    {deleting && <ConfirmDialog title={`Delete “${deleting.name}”?`} text="Scout stops checking this search. Finds it already collected stay in your feed." confirm="Delete search" cancel="Keep search" busy={action.busy} onClose={() => setDeleting(null)} onConfirm={() => act(`/searches/${deleting._id}`, 'DELETE', undefined, 'Search deleted.')} />}
+  </>;
 }
 
 const blank = { name: '', query: '', sources: ['vinted'], minPrice: null, maxPrice: null, maxAgeHours: 24, requiredBrands: [], excludedSizes: [], includeKeywords: [], excludeKeywords: [], includeAnyGroups: [], ebayCategoryIds: [], vintedCatalogIds: [], active: true, notifyExisting: false, telegramBotIds: [], inAppNotifications: true, emailAlerts: false };
-const listFields = [['requiredBrands', 'Only these brands', 'Adidas, Nike', 'Match the brand on a listing. Leave empty for any brand.'], ['excludedSizes', 'Skip these sizes', 'XS, S', 'Only unwanted sizes. For example: XS, S.'], ['includeKeywords', 'Must include these words', 'vintage, jacket', 'Every word or phrase must appear.'], ['excludeKeywords', 'Skip these words', 'kids, replica, damaged', 'Exclude listings containing any of these.']];
+const listFields = [['requiredBrands', 'Only these brands', 'Adidas, Nike', 'Leave empty for any brand.'], ['excludedSizes', 'Skip these sizes', 'XS, S', 'Sizes you don’t want, separated by commas.'], ['includeKeywords', 'Must include these words', 'vintage, jacket', 'Every word or phrase must appear.'], ['excludeKeywords', 'Skip these words', 'kids, replica, damaged', 'Hide listings with any of these.']];
 const split = value => value.split(',').map(v => v.trim()).filter(Boolean);
+const capitalize = value => value.charAt(0).toUpperCase() + value.slice(1);
+
+function NotificationPreview({ form, user }) {
+  const name = form.name.trim() || capitalize(form.query.trim()) || 'your search';
+  const title = capitalize(form.query.trim()) || 'A new listing';
+  const sources = form.sources.map(sourceName);
+  const channels = [form.inAppNotifications && 'Scout app', form.emailAlerts && 'Email', ...destinationNames(form.telegramBotIds, user.telegramBots)].filter(Boolean);
+  return <aside className="preview" aria-label="Search summary">
+    <div className="phone" aria-hidden="true">
+      <span className="phone-time">9:41</span>
+      <div className="phone-notice"><img src="/icons/icon-192.png" alt="" width="34" height="34" /><div><span className="phone-app">Scout<small>now</small></span><strong>{title}</strong><span>{form.maxPrice !== null ? `Under ${form.maxPrice}` : 'New'} on {sources[0] || 'Vinted'} for {name}</span></div></div>
+    </div>
+    <p className="preview-caption">How a new find reaches you</p>
+    <dl className="preview-facts">
+      <div><dt>Looking on</dt><dd>{sources.join(' and ') || 'Choose a marketplace'}</dd></div>
+      <div><dt>Budget</dt><dd>{budget(form.minPrice, form.maxPrice) || 'Any price'}</dd></div>
+      <div><dt>Listed</dt><dd>{ageLabel(form.maxAgeHours)}</dd></div>
+      <div><dt>Checks</dt><dd>Every {Math.round(user.settings.pollInterval / 60)} min</dd></div>
+      <div><dt>Alerts to</dt><dd>{channels.join(', ') || 'Finds only'}</dd></div>
+    </dl>
+    {!user.settings.notifications && <p className="preview-note">Telegram and email alerts are paused in <Link to="/app/settings#notifications">Settings</Link>.</p>}
+  </aside>;
+}
 
 export function SearchEditor() {
-  const { id } = useParams(), { user } = useSession(), navigate = useNavigate(), action = useAction();
-  const [form, setForm] = useState(blank), [loading, setLoading] = useState(!!id), [loadError, setLoadError] = useState('');
+  const { id } = useParams(), [params] = useSearchParams(), { user } = useSession(), navigate = useNavigate(), action = useAction();
+  const [form, setForm] = useState(() => id ? blank : { ...blank, query: params.get('query')?.slice(0, 160) || '', maxPrice: Number(params.get('max')) > 0 ? Number(params.get('max')) : null });
+  const [loading, setLoading] = useState(!!id), [loadError, setLoadError] = useState('');
   const [lists, setLists] = useState(Object.fromEntries([...listFields.map(f => f[0]), 'ebayCategoryIds', 'vintedCatalogIds', 'includeAnyGroups'].map(k => [k, ''])));
   useEffect(() => {
     let alive = true;
@@ -54,14 +117,78 @@ export function SearchEditor() {
   }, [id]);
   const set = (key, value) => setForm(f => ({ ...f, [key]: value }));
   const ebayAvailable = user.configured.ebayClientId && user.configured.ebayClientSecret;
+  const bots = user.telegramBots || [];
   const toggle = source => set('sources', form.sources.includes(source) ? form.sources.filter(s => s !== source) : [...form.sources, source]);
-  const submit = e => { e.preventDefault(); action.run(async () => {
+  const submit = e => { e.preventDefault(); action.run(async notify => {
     if (!form.sources.length) throw new Error('Choose at least one marketplace.');
-    const payload = { ...form, ...Object.fromEntries(Object.entries(lists).map(([k, v]) => [k, k === 'includeAnyGroups' ? v.split('\n').filter(s => s.trim()).map(split) : split(v)])) };
+    const payload = { ...form, name: form.name.trim() || capitalize(form.query.trim()).slice(0, 80), ...Object.fromEntries(Object.entries(lists).map(([k, v]) => [k, k === 'includeAnyGroups' ? v.split('\n').filter(s => s.trim()).map(split) : split(v)])) };
     await api(id ? `/searches/${id}` : '/searches', { method: id ? 'PUT' : 'POST', body: payload });
+    notify(id ? 'Search saved.' : 'Search created. Scout is checking it now.');
     navigate('/app/searches');
   }); };
-  if (loading) return <Spinner />;
-  if (loadError) return <Notice error={loadError} />;
-  return <><Link className="back-link" to="/app/searches"><ArrowLeft size={16} /> My searches</Link><PageHead eyebrow="LET’S PUT IT ON YOUR RADAR" title={id ? 'Fine-tune your search.' : 'What are you looking for?'} description="Start simple. You can make it more specific whenever you like." /><form className="search-editor" onSubmit={submit}><div className="editor-fields"><section className="form-section"><div className="form-section-title"><span>01</span><div><h2>The thing you’re after</h2><p>Give your next find a little direction.</p></div></div><Field label="Search name" value={form.name} onChange={e => set('name', e.target.value)} required maxLength={80} placeholder="My vintage jacket hunt" /><Field label="Search for" value={form.query} onChange={e => set('query', e.target.value)} required maxLength={160} placeholder="e.g. vintage adidas jacket" hint="The keywords we’ll look for on your selected marketplaces." /><span className="field-title">Where should we look?</span><div className="marketplace-picker"><button type="button" aria-pressed={form.sources.includes('vinted')} className={form.sources.includes('vinted') ? 'chosen' : ''} onClick={() => toggle('vinted')}><BrandLogo source="vinted" /><span><strong>Vinted</strong><small>Ready to search</small></span><span className="choice-check">{form.sources.includes('vinted') && <Check size={14} />}</span></button><button type="button" aria-pressed={form.sources.includes('ebay')} disabled={!ebayAvailable} className={form.sources.includes('ebay') ? 'chosen' : ''} onClick={() => toggle('ebay')}><BrandLogo source="ebay" /><span><strong>eBay</strong><small>{ebayAvailable ? 'Your keys are configured' : 'Add keys in Settings'}</small></span>{!ebayAvailable ? <LockKeyhole size={16} /> : <span className="choice-check">{form.sources.includes('ebay') && <Check size={14} />}</span>}</button></div>{!ebayAvailable && <Link className="field-help-link" to="/app/connections?tab=ebay">Connect eBay in Settings <ArrowUpRight size={12} /></Link>}</section><section className="form-section"><div className="form-section-title"><span>02</span><div><h2>Your kind of find</h2><p>Keep it broad, or get a little more particular.</p></div></div><div className="field-row"><Field label="Minimum price" type="number" min="0" max="10000000" step="0.01" value={form.minPrice ?? ''} onChange={e => set('minPrice', e.target.value === '' ? null : Number(e.target.value))} placeholder="No minimum" /><Field label="Maximum price" type="number" min="0" max="10000000" step="0.01" value={form.maxPrice ?? ''} onChange={e => set('maxPrice', e.target.value === '' ? null : Number(e.target.value))} placeholder="No maximum" /></div><p className="field-note">Prices use each selected region’s currency; they aren’t converted. Use a single region for a consistent budget.</p><Field label="Listing age"><select value={form.maxAgeHours ?? ''} onChange={e => set('maxAgeHours', e.target.value ? Number(e.target.value) : null)}><option value="1">Last hour</option><option value="6">Last 6 hours</option><option value="24">Last 24 hours</option><option value="72">Last 3 days</option><option value="168">Last 7 days</option><option value="">Any time</option>{form.maxAgeHours && ![1, 6, 24, 72, 168].includes(form.maxAgeHours) && <option value={form.maxAgeHours}>Last {form.maxAgeHours} hours</option>}</select></Field><details className="advanced-filters"><summary><SlidersHorizontal size={17} /> More precise filters <ChevronDown size={16} /></summary><p>Separate entries with commas.</p>{listFields.map(([key, label, placeholder, hint]) => <Field key={key} label={label} placeholder={placeholder} hint={hint} value={lists[key]} onChange={e => setLists(l => ({ ...l, [key]: e.target.value }))} />)}<Field label="Keyword groups" hint="One group per line, comma-separated alternatives. Each group must have at least one match."><textarea rows={3} placeholder={'jacket, sweatshirt\nvintage, retro'} value={lists.includeAnyGroups} onChange={e => setLists(l => ({ ...l, includeAnyGroups: e.target.value }))} /></Field><div className="field-row"><Field label="Vinted category IDs" value={lists.vintedCatalogIds} onChange={e => setLists(l => ({ ...l, vintedCatalogIds: e.target.value }))} placeholder="Optional numeric IDs" /><Field label="eBay category IDs" value={lists.ebayCategoryIds} onChange={e => setLists(l => ({ ...l, ebayCategoryIds: e.target.value }))} placeholder="Optional numeric IDs" /></div></details></section><section className="form-section"><div className="form-section-title"><span>03</span><div><h2>Ready when you are</h2><p>Choose where each new match should reach you.</p></div></div><div className="channel-preferences"><label className="check-row"><input type="checkbox" checked={form.inAppNotifications} onChange={e => set('inAppNotifications', e.target.checked)} /><span><strong>In-app notifications</strong><small>Show new matches in your notification feed. Browser alerts follow your account preferences.</small></span></label><label className="check-row"><input type="checkbox" checked={form.emailAlerts} disabled={!user.emailVerified || !user.emailDeliveryAvailable} onChange={e => set('emailAlerts', e.target.checked)} /><span><strong>Email alerts</strong><small>{!user.emailDeliveryAvailable ? 'Email delivery is not configured on this server yet.' : !user.emailVerified ? 'Verify your email address in Account & preferences first.' : `Send new matches to ${user.email}.`}</small></span></label>{user.emailDeliveryAvailable && !user.emailVerified && <Link className="field-help-link" to="/app/settings#account">Verify your email <ArrowUpRight size={12} /></Link>}</div><DestinationPicker bots={user.telegramBots || []} selected={form.telegramBotIds} onChange={ids => set('telegramBotIds', ids)} notifications={user.settings.notifications} /><label className="check-row"><input type="checkbox" checked={form.notifyExisting} onChange={e => set('notifyExisting', e.target.checked)} /><span><strong>Include existing matches in my first alerts</strong><small>Off by default. Your first scan fills the feed quietly; Telegram alerts start with new listings.</small></span></label><label className="check-row"><input type="checkbox" checked={form.active} onChange={e => set('active', e.target.checked)} /><span><strong>Keep this search active</strong><small>Pause it any time from My searches.</small></span></label></section><Notice {...action} /><div className="form-actions"><Link to="/app/searches" className="button secondary">Cancel</Link><Submit busy={action.busy}>{id ? 'Save search' : 'Start scouting'}<ArrowUpRight size={17} /></Submit></div></div><aside className="search-preview"><span className="eyebrow">YOUR SEARCH, AT A GLANCE</span><span className="preview-search-icon"><Search size={28} /></span><h3>{form.name || 'Your next good find'}</h3><p>{form.query ? `“${form.query}”` : 'The start of something good.'}</p><div className="preview-divider" /><dl><div><dt>Looking on</dt><dd>{form.sources.map(s => s === 'vinted' ? 'Vinted' : 'eBay').join(' + ') || 'Pick a marketplace'}</dd></div><div><dt>Budget</dt><dd>{form.minPrice === null && form.maxPrice === null ? 'Open to anything' : `${form.minPrice ?? 0} – ${form.maxPrice ?? 'any'}`}</dd></div><div><dt>Check every</dt><dd>{Math.round(user.settings.pollInterval / 60)} min</dd></div><div><dt>Notifications</dt><dd>{[form.inAppNotifications && 'In app', form.emailAlerts && 'Email'].filter(Boolean).join(' + ') || 'Feed only'}</dd></div><div><dt>Telegram</dt><dd>{form.telegramBotIds.length ? destinationNames(form.telegramBotIds, user.telegramBots).join(', ') : 'App feed only'}</dd></div></dl>{!form.telegramBotIds.length && <p className="preview-tip">Choose a Telegram destination to receive these matches in a chat.</p>}{!user.settings.notifications && <p className="preview-tip">Telegram and email alerts are paused in <Link to="/app/settings#preferences">Preferences</Link>.</p>}</aside></form></>;
+  if (loading) return <Loading />;
+  if (loadError) return <LoadError message={loadError} />;
+  const filtersUsed = listFields.filter(([key]) => lists[key].trim()).length + ['includeAnyGroups', 'vintedCatalogIds', 'ebayCategoryIds'].filter(key => lists[key].trim()).length;
+  return <>
+    <PageHeader title={id ? 'Edit search' : 'New search'} before={<Link className="back-link" to="/app/searches"><ArrowLeft size={18} /> My searches</Link>} />
+    <form className="editor" onSubmit={submit}>
+      <div className="editor-main">
+        <section className="form-card" aria-labelledby="what-title">
+          <h2 id="what-title">What are you looking for?</h2>
+          <Field className="field-lg" label="Search for" value={form.query} onChange={e => set('query', e.target.value)} required maxLength={160} placeholder="e.g. vintage adidas jacket" hint="Scout looks for these words in new listings." autoFocus={!id && !form.query} />
+          <Field label="Search name" value={form.name} onChange={e => set('name', e.target.value)} maxLength={80} placeholder={capitalize(form.query.trim()) || 'My jacket hunt'} hint="Shown in your alerts. Leave empty to use your search words." />
+        </section>
+
+        <section className="form-card" aria-labelledby="where-title">
+          <h2 id="where-title">Where should Scout look?</h2>
+          <div className="market-picker">
+            <button type="button" aria-pressed={form.sources.includes('vinted')} onClick={() => toggle('vinted')}><BrandLogo source="vinted" /><span><strong>Vinted</strong><small>Ready to search</small></span><span className="check-mark" aria-hidden="true"><Check size={14} /></span></button>
+            <button type="button" aria-pressed={form.sources.includes('ebay')} disabled={!ebayAvailable} onClick={() => toggle('ebay')}><BrandLogo source="ebay" /><span><strong>eBay</strong><small>{ebayAvailable ? 'Your keys are set up' : 'Add your keys first'}</small></span>{ebayAvailable ? <span className="check-mark" aria-hidden="true"><Check size={14} /></span> : <LockKeyhole size={18} aria-hidden="true" />}</button>
+          </div>
+          {!ebayAvailable && <Link className="text-link small" to="/app/connections?tab=ebay">Set up eBay in Connections</Link>}
+        </section>
+
+        <section className="form-card" aria-labelledby="price-title">
+          <h2 id="price-title">Price and age</h2>
+          <div className="field-row">
+            <Field label="Minimum price" type="number" inputMode="decimal" min="0" max="10000000" step="0.01" value={form.minPrice ?? ''} onChange={e => set('minPrice', e.target.value === '' ? null : Number(e.target.value))} placeholder="No minimum" />
+            <Field label="Maximum price" type="number" inputMode="decimal" min="0" max="10000000" step="0.01" value={form.maxPrice ?? ''} onChange={e => set('maxPrice', e.target.value === '' ? null : Number(e.target.value))} placeholder="No maximum" />
+          </div>
+          <p className="field-note">Prices are in each country’s own currency.</p>
+          <fieldset className="choice-chips"><legend>Listed within</legend><div>{ages.map(([hours, label]) => <label key={label}><input type="radio" name="age" checked={form.maxAgeHours === hours} onChange={() => set('maxAgeHours', hours)} /><span>{label}</span></label>)}
+            {form.maxAgeHours && !ages.some(([hours]) => hours === form.maxAgeHours) && <label><input type="radio" name="age" checked readOnly /><span>{ageLabel(form.maxAgeHours)}</span></label>}</div></fieldset>
+          <details className="disclosure">
+            <summary><SlidersHorizontal size={18} aria-hidden="true" /> More precise filters{filtersUsed > 0 && <span className="count-soft">{filtersUsed} on</span>}<ChevronDown className="disclosure-chevron" size={18} aria-hidden="true" /></summary>
+            <div className="disclosure-body">
+              {listFields.map(([key, label, placeholder, hint]) => <Field key={key} label={label} placeholder={placeholder} hint={hint} value={lists[key]} onChange={e => setLists(l => ({ ...l, [key]: e.target.value }))} />)}
+              <Field label="Keyword groups" hint="One group per line. A listing must match at least one word from every group."><textarea rows={3} placeholder={'jacket, sweatshirt\nvintage, retro'} value={lists.includeAnyGroups} onChange={e => setLists(l => ({ ...l, includeAnyGroups: e.target.value }))} /></Field>
+              <div className="field-row"><Field label="Vinted category IDs" value={lists.vintedCatalogIds} onChange={e => setLists(l => ({ ...l, vintedCatalogIds: e.target.value }))} placeholder="Optional" /><Field label="eBay category IDs" value={lists.ebayCategoryIds} onChange={e => setLists(l => ({ ...l, ebayCategoryIds: e.target.value }))} placeholder="Optional" /></div>
+            </div>
+          </details>
+        </section>
+
+        <section className="form-card" aria-labelledby="alerts-title">
+          <h2 id="alerts-title">How should we tell you?</h2>
+          <div className="switch-list">
+            <Switch icon={Bell} label="In-app notifications" description="Alerts page, plus notifications on your phone and browser." checked={form.inAppNotifications} onChange={value => set('inAppNotifications', value)} />
+            <Switch icon={Mail} label="Email alerts" description={!user.emailDeliveryAvailable ? 'Email isn’t set up on this server.' : !user.emailVerified ? 'Verify your email in Settings to use this.' : `Sent to ${user.email}`} checked={form.emailAlerts} disabled={!user.emailVerified || !user.emailDeliveryAvailable} onChange={value => set('emailAlerts', value)} />
+          </div>
+          <fieldset className="destinations"><legend><img src="/brands/telegram.svg" alt="" /> Telegram chats</legend>
+            {bots.length ? <div className="destination-options">{bots.map(bot => <label className="destination-option" key={bot.id}>
+              <input type="checkbox" aria-label={bot.name} checked={form.telegramBotIds.includes(bot.id)} onChange={e => set('telegramBotIds', e.target.checked ? [...form.telegramBotIds, bot.id] : form.telegramBotIds.filter(x => x !== bot.id))} />
+              <span><strong>{bot.name}</strong><small>{bot.connection?.ok ? 'Verified' : 'Not verified yet'}</small></span>
+            </label>)}</div> : <p className="field-note">No chats yet. <Link className="text-link" to="/app/connections?tab=telegram">Add a Telegram chat</Link></p>}
+          </fieldset>
+          <div className="switch-list">
+            <Switch label="Include existing matches in my first alerts" description="Off: the first check fills your feed quietly and alerts start with new listings." checked={form.notifyExisting} onChange={value => set('notifyExisting', value)} />
+            {id && <Switch label="Keep this search active" description="Paused searches aren’t checked." checked={form.active} onChange={value => set('active', value)} />}
+          </div>
+        </section>
+
+        <div className="editor-actions"><Link to="/app/searches" className="button secondary">Cancel</Link><Submit busy={action.busy}>{id ? 'Save search' : 'Start scouting'}</Submit></div>
+      </div>
+      <NotificationPreview form={form} user={user} />
+    </form>
+  </>;
 }
+

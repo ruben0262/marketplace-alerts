@@ -273,3 +273,6 @@
 @media(prefers-reduced-motion:reduce){.scout-landing *, .scout-landing *:before,.scout-landing *:after{scroll-behavior:auto;animation:none!important;transition:none!important}.scout-landing .sl-example:hover img,.scout-landing .sl-button:hover{transform:none}}
 
 @media(max-width:420px){.scout-landing .sl-nav nav{gap:11px;font-size:13px}.scout-landing .sl-nav-start svg{display:none}.scout-landing .sl-nav .logo{font-size:30px}.scout-landing .sl-theme-control{width:44px;height:44px;min-width:44px;padding:6px}.scout-landing .sl-hero-caption{gap:8px}.scout-landing .sl-hero-sequence,.scout-landing .sl-hero-sequence>span{gap:4px}}
+/* Brand marks inside the landing page (moved from the former shared theme sheet). */
+.scout-landing .sl-marketplaces .brand-logo{width:106px;height:46px;padding:9px 12px}
+.scout-landing .sl-notice-symbol .brand-logo{width:28px;height:28px;padding:0;border:0;background:none}
