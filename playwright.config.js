@@ -9,5 +9,7 @@ export default defineConfig({
     { name: 'desktop', use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 1000 } } },
     { name: 'mobile', use: { ...devices['iPhone 13'], defaultBrowserType: 'chromium' } },
   ],
-  webServer: { command: 'node tests/browser-server.js', url: 'http://127.0.0.1:3100/api/health', reuseExistingServer: false, timeout: 60000 },
+  webServer: { command: 'node tests/browser-server.js', url: 'http://127.0.0.1:3100/api/health', reuseExistingServer: false, timeout: 60000,
+    // Let the fixture stop its temporary MongoDB, which is otherwise left in /tmp.
+    gracefulShutdown: { signal: 'SIGTERM', timeout: 10000 } },
 });

@@ -12,7 +12,7 @@
 | `git diff --check` | Passed |
 | Credential scan of frontend output and application/test sources | Passed; no configured secret values found |
 
-The browser journeys cover signup, recovery-key handling, login/logout, search creation and editing, pause/resume/delete, matching listings, Telegram settings, password recovery and changes, eBay unlock, preference persistence, and clearing a saved proxy while retaining application keys. They assert observable behavior and wait for specific outcomes; no fixed sleeps or retry-to-pass configuration is used.
+The browser journeys cover signup, recovery-key handling, login/logout, search creation and editing, pause/resume/delete, matching listings, Telegram settings, password recovery and changes, eBay through the server's keys with no key or proxy fields, Vinted countries chosen by region and by map tile (including the mixed state and the last-country guard), currency that follows the countries until chosen, comma-separated items, and preference persistence. They assert observable behavior and wait for specific outcomes; no fixed sleeps or retry-to-pass configuration is used.
 
 The worker tests include concurrent claims, quiet first scans, cross-search deduplication, failed-send retries, deleted searches, expired leases, and edits while a scan is running. The latter caught and fixed a race in which an obsolete scan could postpone the edited search's next scan. Browser testing also caught and fixed help text being included in form control names and an early mobile navigation test interaction.
 

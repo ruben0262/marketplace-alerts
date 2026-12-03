@@ -1,13 +1,13 @@
 # Scout app design system
 
-The signed-in app (`/app`) and the account pages (`/login`, `/signup`, `/support`). The public landing page has its own styles in `src/landing.css`. Everything below is implemented in `src/app.css` and the components in `src/ui.jsx`.
+The signed-in app (`/app`), the account pages (`/login`, `/signup`, `/support`) and the public landing page (`/`). Everything below is implemented in `src/app.css` and the components in `src/ui.jsx` and `src/markets.jsx`. The landing page uses the same tokens, buttons, radar, flags and brand logos; only its layout lives in `src/landing.css`.
 
 ## Principles
 
 1. **Familiar first.** Use the patterns people already know from shopping and messaging apps: a bottom tab bar on phones, a sidebar on desktop, cards for things you own (searches), rows for lists (alerts, destinations, settings), and switches for on/off.
 2. **Pictures before words.** Marketplace logos, product photos, flags, status icons and the radar say what something is. Text is for what the picture can't say.
 3. **One accent.** Orange marks the next action and where you are. Status has its own colours, so state reads without words.
-4. **Flat.** No accent bars on container edges, no nested cards, no decorative pills. Containers are a white surface with a 1px line, and sections are separated by space or a single divider.
+4. **Flat.** No accent bars on container edges, no nested cards, no decorative pills. Containers are a white surface with a 1px line, and sections are separated by space or a single divider. The one exception is the country map, where each tile's bottom edge carries its region's tint, because there it is the legend.
 5. **One place for messages.** Every save, error and status update is a toast in the same spot, and it clears itself.
 
 ## Tokens
@@ -24,6 +24,7 @@ The signed-in app (`/app`) and the account pages (`/login`, `/signup`, `/support
 | `--good` / `--warn` / `--bad` | green / amber / red | lighter tints | Status, with matching `-soft` grounds |
 | `--feature` | `#1c1c1f` | `#1f1f23` | The dark radar card on Home |
 | `--telegram` | `#229ed9` | `#229ed9` | Telegram avatars and guide icons |
+| `--region-uk` / `-west` / `-east` | `#2563eb` / `#0d9488` / `#9333ea` | `#60a5fa` / `#2dd4bf` / `#c084fc` | Country map and region switches only. They say which region a country belongs to; selection is still orange. |
 
 **Type.** DM Sans (`Scout Sans`) throughout. Page titles are 26–34px (fluid), section titles 19–20px, card titles 16–17px, body 15–16px, supporting text 14px, small text 13px. Nothing is below 13px except the 12px tab-bar labels. Inputs are 16px, so iOS doesn't zoom.
 
@@ -60,6 +61,10 @@ The editor (`/app/searches/new` and `…/edit`) hides the tab bar on phones, so 
 | `EmptyState` | Lists | Icon, one sentence, one action. |
 | Toasts (`toast.jsx`) | Global | Success 4s, info 5s, warning 7s, error 8s. Same messages are merged, at most three show, and they pause under a mouse or focus. The theme-retry warning stays until acted on. Errors use `role="alert"`, the rest `role="status"`. |
 | `InstallSheet` | Phones | Once a fortnight: install (Android), Home Screen steps (iPhone), or turn on notifications (installed app). |
+| `CountryPicker` | Editor | Three region switches (`role="checkbox"`, `aria-checked` true / false / mixed) over a 6 × 7 tile map of the 23 Vinted countries (`role="checkbox"` per tile, named after the country, in reading order). Selected tiles are orange with a check. The last country can't be cleared; an info toast says why. |
+| `EbaySitePicker` | Editor | Flag chips for the six eBay sites. At least one stays selected. |
+| `CurrencySelect`, `ConversionNote` | Editor | The budget's currency, and one line saying what the budget is in the other currencies the search meets, at today's rate. |
+| `Flag` | Editor, Connections, landing | Simplified flags for all 23 countries (stripes and crosses, no coats of arms). |
 
 ## Wireframes
 
@@ -134,17 +139,31 @@ DESKTOP (form + sticky summary)                     PHONE (form only, no tab bar
 ← My searches                                        ← My searches
 New search                                           New search
 ┌ What are you looking for? ───────┐ ┌ (phone mock) ┐ ┌ What are you looking for┐
-│ Search for  [vintage jacket    ] │ │ Scout   now  │ │ [vintage jacket       ] │
-│ Search name [Weekend jacket    ] │ │ Vintage jack…│ │ [Weekend jacket       ] │
-└──────────────────────────────────┘ │ Under 50 on  │ └─────────────────────────┘
-┌ Where should Scout look? ────────┐ │ Vinted for … │ ┌ Where should Scout look ┐
-│ [Vinted ✓ Ready] [eBay 🔒 Add keys]│ ├──────────────┤ │ [Vinted ✓] [eBay 🔒]    │
-└──────────────────────────────────┘ │ Looking on V.│ └─────────────────────────┘
-┌ Price and age ───────────────────┐ │ Budget  ≤ 50 │ ┌ Price and age ──────────┐
-│ [Min] [Max]                      │ │ Listed  24h  │ │ [Min]  [Max]            │
-│ (1h)(6h)(24h)(3d)(7d)(Any)       │ │ Checks  2min │ │ (1h)(6h)(24h)(3d)…      │
-│ ⚙ More precise filters        ⌄  │ │ Alerts to …  │ │ ⚙ More precise filters ⌄│
-└──────────────────────────────────┘ └──────────────┘ └─────────────────────────┘
+│ Search for [jacket, bomber jack…]│ │ Scout   now  │ │ [jacket, bomber jacket] │
+│ Separate items with commas…      │ │ Jacket       │ │ 2 items: (jacket)(bomb…)│
+│ 2 items: (jacket) (bomber jacket)│ │ Under £50 on │ │ [Weekend jacket       ] │
+│ Search name [Weekend jacket    ] │ │ Vinted for … │ └─────────────────────────┘
+└──────────────────────────────────┘ ├──────────────┤ ┌ Where should Scout look ┐
+┌ Where should Scout look? ────────┐ │ Items      2 │ │ [Vinted ✓]              │
+│ [Vinted ✓ 23 countries] [eBay ○] │ │ Where  Vinted│ │ [eBay ○]                │
+│ Vinted countries                 │ │  in the UK…  │ │ Vinted countries        │
+│ ┌ ■ United Kingdom ┐ ┌ map ────┐ │ │ Budget ≤ £50 │ │ [■ United Kingdom 1/1]  │
+│ │   1 of 1         │ │   SE FI │ │ │ Listed  24h  │ │ [■ Western Europe 13/13]│
+│ ├ ■ Western Europe ┤ │IE GB DK │ │ │ Checks  2min │ │ [□ Eastern Europe 0/9]  │
+│ │   13 of 13       │ │ NL DE PL│ │ │ Alerts to …  │ │ ┌ map, 6 columns ─────┐ │
+│ ├ □ Eastern Europe ┤ │ FR BE … │ │ └──────────────┘ │ │ tiles ≥ 50px tall   │ │
+│ │   0 of 9         │ │ …    GR │ │                  │ └─────────────────────┘ │
+│ └──────────────────┘ └─────────┘ │                  │ 14 of 23 · the UK and … │
+│ 14 of 23 · Searching the UK and… │                  │ eBay sites (UK)(Germany)│
+│ eBay sites  (🇬🇧 UK) (🇩🇪 Germany)… │                  └─────────────────────────┘
+└──────────────────────────────────┘                  ┌ Price and age ──────────┐
+┌ Price and age ───────────────────┐                  │ [Currency £ · GBP     ] │
+│ [£ · GBP ▾] [Min]   [Max]        │                  │ [Min]  [Max]            │
+│ Converted at today's rate: £50 ≈ │                  │ Converted… £50 ≈ €58    │
+│ €58 ≈ DKK 434 ≈ SEK 640.         │                  │ (1h)(6h)(24h)(3d)…      │
+│ (1h)(6h)(24h)(3d)(7d)(Any)       │                  │ ⚙ More precise filters ⌄│
+│ ⚙ More precise filters        ⌄  │                  └─────────────────────────┘
+└──────────────────────────────────┘
 ┌ How should we tell you? ─────────┐                   ┌ How should we tell you? ┐
 │ 🔔 In-app notifications     ●━   │                   │ 🔔 In-app          ●━   │
 │ ✉ Email alerts              ━○   │                   │ ✉ Email            ━○   │
@@ -153,6 +172,8 @@ New search                                           New search
 └──────────────────────────────────┘                   └─────────────────────────┘
                  [Cancel] [Start scouting]             [Cancel] [Start scouting]
 ```
+
+The map's tiles are placed by `tile: [column, row]` in `shared/markets.js`, so adding a country there adds it to the map, the region switches, Connections and the landing page. The currency follows the chosen countries (their one shared currency, otherwise pounds when the UK is included, otherwise euros) until someone picks one. New searches start from the last search's countries and currency.
 
 ### Alerts
 
@@ -180,19 +201,24 @@ On phones the title clamps to two lines and the detail wraps to two lines. The t
 Connections
 ┌────────────────┬────────────────┬────────────────┐   ← tabs; phones: logo above name
 │ [Vinted] Vinted │ [ebay] eBay    │ [✈] Telegram   │
-│ ● Ready         │ ● Not set up   │ ● 1 chat       │
+│ ● Ready         │ ● Ready        │ ● 1 chat       │
 └────────────────┴────────────────┴────────────────┘
 VINTED / EBAY PANEL                          TELEGRAM PANEL
 ┌──────────────────────────────────────┐     ┌──────────────────────────────────────┐
 │ [logo] ✓ Connected · 2 min ago       │     │ Get new finds in any Telegram chat…  │
 │        [Test connection]             │     │ ──────────────────────────────────── │
-│ (keys, eBay only)                    │     │ (M) My phone            ✓ Verified   │
-│ Countries to search                  │     │     Private chat                     │
-│ [🇬🇧 UK ✓] [🇫🇷 France] [🇩🇪 Germany]… │     │     [Send test message] Edit Delete  │
-│ ⚙ Advanced settings (proxy)       ⌄  │     │ ──────────────────────────────────── │
-│              [Disconnect] [Save]     │     │ [＋ Add Telegram destination]        │
-└──────────────────────────────────────┘     └──────────────────────────────────────┘
+│ Included with Scout, no Vinted       │     │ (M) My phone            ✓ Verified   │
+│ account needed. Pick the countries…  │     │     Private chat                     │
+│ United Kingdom  1 country            │     │     [Send test message] Edit Delete  │
+│ (🇬🇧 United Kingdom)                   │     │ ──────────────────────────────────── │
+│ Western Europe  13 countries         │     │ [＋ Add Telegram destination]        │
+│ (🇮🇪 Ireland) (🇫🇷 France) (🇧🇪 Belgium)…│     └──────────────────────────────────────┘
+│ Eastern Europe  9 countries          │
+│ (🇵🇱 Poland) (🇱🇹 Lithuania) …          │
+└──────────────────────────────────────┘
 ```
+
+There is nothing to enter for a marketplace: Vinted needs no account and eBay runs on the server's keys. Without those keys the eBay tab reads "Not available" and its test button is disabled. The test searches one country.
 
 ### Settings
 
@@ -220,6 +246,31 @@ Your account      ┌ Notifications ───────────┐  ┌ No
                   │ 🛡 Password recovery      │  └────────────────────────┘
                   └──────────────────────────┘
 ```
+
+### Landing page
+
+```
+DESKTOP (≥1024)                                          PHONE (<640)
+[scout.] How it works · Where it looks · Questions [☾][Log in][Get started]   [scout.] [Log in][Get started]
+┌───────────────────────────────┐    ┌──────────┐          ● Vinted across Europe…
+│ ● Vinted across Europe, and eBay│ ┌─┤ Saturday │          The good ones
+│ The good ones                  │ │ │   9:41   │          don't wait.
+│ don't wait.                    │ │ │          │          Lead paragraph
+│ Lead paragraph                 │ (◉ Watching 3) │          [Start your first search →]
+│ [Start your first search →] [See how it works] │          [See how it works        ]
+│ ✓ No account needed ✓ Alerts…  │   │ [notice] │          ✓ …  ✓ …
+└───────────────────────────────┘    │ [notice] │          (phone, 9:16.8)
+                                     └──────────┘          (◉ Watching 3 searches)
+[Vinted 23 countries] [eBay 6 sites] [🔔 Your alerts]        [Vinted] / [eBay] / [Alerts] stacked
+How it works: 3 step cards (editor · radar · notice)        steps stacked; tablet 2 + 1
+Where it looks: copy + regions + currency │ country map     copy, then map
+Made for the hunt: 3 × 2 feature cards                      1 column; tablet 2
+A good eye: 3 example search cards                          sideways scroll, 80% cards
+Good to know: heading (sticky) │ questions                  heading, then questions
+[◉ Less refreshing. More finding.          Start scouting]  card, stacked
+```
+
+Tablets (640–1023) keep the phone below the hero copy and widen the grids. Example figures on the landing page (prices, conversions, "Watching 3 searches") are illustrative and use the same wording as real alerts, for example "€45 (≈ £39) on Vinted France for Weekend jacket".
 
 ## Checking changes
 

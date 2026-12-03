@@ -117,20 +117,30 @@ export function formatPrice(price, currency) {
   catch { return `${currency || ''} ${amount.toLocaleString()}`.trim(); }
 }
 
+// Simplified national flags: stripes and crosses, no coats of arms.
 const flagParts = {
-  FR: ['v', '#0055a4', '#fff', '#ef4135'], IT: ['v', '#009246', '#fff', '#ce2b37'],
-  DE: ['h', '#000', '#dd0000', '#ffce00'], HU: ['h', '#cd2a3e', '#fff', '#436f4d'], NL: ['h', '#ae1c28', '#fff', '#21468b'],
-  ES: ['es', '#aa151b', '#f1bf00', '#aa151b'], PL: ['h2', '#fff', '#dc143c'],
+  IE: ['v', '#169b62', '#fff', '#ff883e'], FR: ['v', '#0055a4', '#fff', '#ef4135'], BE: ['v', '#000', '#fdda24', '#ef3340'],
+  IT: ['v', '#009246', '#fff', '#ce2b37'], RO: ['v', '#002b7f', '#fcd116', '#ce1126'],
+  NL: ['h', '#ae1c28', '#fff', '#21468b'], LU: ['h', '#ea141d', '#fff', '#51ade5'], DE: ['h', '#000', '#dd0000', '#ffce00'],
+  AT: ['h', '#c8102e', '#fff', '#c8102e'], HU: ['h', '#cd2a3e', '#fff', '#436f4d'], LT: ['h', '#fdb913', '#006a44', '#c1272d'],
+  SK: ['h', '#fff', '#0b4ea2', '#ee1c25'], SI: ['h', '#fff', '#0b5cad', '#ed1c24'], HR: ['h', '#ff0000', '#fff', '#171796'],
+  PL: ['h2', '#fff', '#dc143c'],
+  DK: ['nordic', '#c8102e', '#fff'], SE: ['nordic', '#006aa7', '#fecc02'], FI: ['nordic', '#fff', '#002f6c'],
 };
-export function Flag({ code }) {
+export function Flag({ code, className = '' }) {
   const id = useId().replace(/:/g, '');
-  if (code === 'GB') return <svg className="flag" viewBox="0 0 60 40" aria-hidden="true" preserveAspectRatio="xMidYMid slice"><clipPath id={`${id}t`}><path d="M30 20h30v20zv20H0zH0V0zV0h30z" /></clipPath><rect width="60" height="40" fill="#012169" /><path d="M0 0l60 40M60 0L0 40" stroke="#fff" strokeWidth="8" /><path d="M0 0l60 40M60 0L0 40" clipPath={`url(#${id}t)`} stroke="#c8102e" strokeWidth="4" /><path d="M30 0v40M0 20h60" stroke="#fff" strokeWidth="12" /><path d="M30 0v40M0 20h60" stroke="#c8102e" strokeWidth="7" /></svg>;
-  const [kind, ...colors] = flagParts[code] || ['h', '#ccc'];
-  return <svg className="flag" viewBox="0 0 60 40" aria-hidden="true">
-    {kind === 'v' && colors.map((color, index) => <rect key={index} x={index * 20} width="20" height="40" fill={color} />)}
+  const props = { className: `flag ${className}`, viewBox: '0 0 60 40', 'aria-hidden': true, preserveAspectRatio: 'xMidYMid slice' };
+  if (code === 'GB') return <svg {...props}><clipPath id={`${id}t`}><path d="M30 20h30v20zv20H0zH0V0zV0h30z" /></clipPath><rect width="60" height="40" fill="#012169" /><path d="M0 0l60 40M60 0L0 40" stroke="#fff" strokeWidth="8" /><path d="M0 0l60 40M60 0L0 40" clipPath={`url(#${id}t)`} stroke="#c8102e" strokeWidth="4" /><path d="M30 0v40M0 20h60" stroke="#fff" strokeWidth="12" /><path d="M30 0v40M0 20h60" stroke="#c8102e" strokeWidth="7" /></svg>;
+  if (code === 'ES') return <svg {...props}><rect width="60" height="40" fill="#aa151b" /><rect y="10" width="60" height="20" fill="#f1bf00" /></svg>;
+  if (code === 'PT') return <svg {...props}><rect width="60" height="40" fill="#da291c" /><rect width="24" height="40" fill="#046a38" /><circle cx="24" cy="20" r="7" fill="#ffe900" /></svg>;
+  if (code === 'CZ') return <svg {...props}><rect width="60" height="20" fill="#fff" /><rect y="20" width="60" height="20" fill="#d7141a" /><path d="M0 0l30 20L0 40z" fill="#11457e" /></svg>;
+  if (code === 'GR') return <svg {...props}>{Array.from({ length: 9 }, (_, index) => <rect key={index} y={index * 40 / 9} width="60" height={40 / 9 + .1} fill={index % 2 ? '#fff' : '#0d5eaf'} />)}<rect width="22.2" height="22.2" fill="#0d5eaf" /><path d="M11.1 0v22.2M0 11.1h22.2" stroke="#fff" strokeWidth="4.4" /></svg>;
+  const [kind, ...colors] = flagParts[code] || ['h2', '#ccc', '#ccc'];
+  return <svg {...props}>
+    {kind === 'v' && colors.map((color, index) => <rect key={index} x={index * 20} width="20.2" height="40" fill={color} />)}
     {kind === 'h' && colors.map((color, index) => <rect key={index} y={index * 40 / 3} width="60" height={40 / 3 + .2} fill={color} />)}
     {kind === 'h2' && colors.map((color, index) => <rect key={index} y={index * 20} width="60" height="20" fill={color} />)}
-    {kind === 'es' && <><rect width="60" height="40" fill={colors[0]} /><rect y="10" width="60" height="20" fill={colors[1]} /></>}
+    {kind === 'nordic' && <><rect width="60" height="40" fill={colors[0]} /><path d="M21 0v40M0 20h60" stroke={colors[1]} strokeWidth="8" /></>}
   </svg>;
 }
 

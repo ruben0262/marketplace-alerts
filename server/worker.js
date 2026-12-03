@@ -1,6 +1,7 @@
 import { deliverSupportTicket } from './support.js';
 import { token } from './security.js';
-import { decryptSecrets, scanMarketplace, sendAlert } from './integrations.js';
+import { decryptSecrets, scanMarketplace, scanPlan, sendAlert } from './integrations.js';
+import { createRates } from './rates.js';
 import { botSecrets, findBot, migrateTelegramUser } from './telegram-bots.js';
 import { productEmail } from './mailer.js';
 import { refreshDeliveryStates } from './deliveries.js';
@@ -9,7 +10,7 @@ import { createPushSender, pushPayload } from './push.js';
 const available = now => ({ $or: [{ lockUntil: { $exists: false } }, { lockUntil: { $lte: now } }] });
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-export function createWorker({ db, vault, scan = scanMarketplace, send = sendAlert, sendEmail = null, sendPush, logger = { info() {}, warn() {}, error() {} } }) {
+export function createWorker({ db, vault, scan = scanMarketplace, send = sendAlert, sendEmail = null, sendPush, ebayKeys = { clientId: process.env.EBAY_CLIENT_ID || '', clientSecret: process.env.EBAY_CLIENT_SECRET || '' }, rates = createRates({ db }), logger = { info() {}, warn() {}, error() {} } }) {
   const push = createPushSender({ db, vault, ...(sendPush && { send: sendPush }) });
   const searches = db.collection('searches'), users = db.collection('users'), matches = db.collection('matches'), deliveries = db.collection('deliveries');
   let stopping = false, running;
@@ -41,7 +42,7 @@ export function createWorker({ db, vault, scan = scanMarketplace, send = sendAle
     }
     const notifications = products.filter(match => match.routing?.[search._id]?.inApp).map(match => ({ updateOne: {
       filter: { userId: user._id, matchId: match._id },
-      update: { $setOnInsert: { userId: user._id, matchId: match._id, title: match.title, body: `New ${match.source} match for ${search.name}`, url: match.url, source: match.source, searchName: search.name, foundAt: new Date(), readAt: null, ...(user.settings.browserNotifications !== false && { pushState: 'pending', pushRetryAt: new Date(), pushAttempts: 0 }) } }, upsert: true,
+      update: { $setOnInsert: { userId: user._id, matchId: match._id, title: match.title, body: `New ${match.source} match for ${search.name}`, url: match.url, source: match.source, searchName: search.name, currency: search.currency, foundAt: new Date(), readAt: null, ...(user.settings.browserNotifications !== false && { pushState: 'pending', pushRetryAt: new Date(), pushAttempts: 0 }) } }, upsert: true,
     } }));
     if (notifications.length) await db.collection('notifications').bulkWrite(notifications, { ordered: false });
   }
@@ -59,21 +60,24 @@ export function createWorker({ db, vault, scan = scanMarketplace, send = sendAle
       user = await migrateTelegramUser(db, user);
       search = { ...search, telegramBotIds: (await searches.findOne(lock))?.telegramBotIds || [] };
       delay = user.settings.pollInterval;
-      const secrets = decryptSecrets(user, vault);
+      // Many items or countries make a long scan: hold the search for as long as it can take.
+      const budget = search.sources.reduce((total, source) => total + scanPlan(source, search, user.settings).timeoutMs, 60000);
+      if (budget > 300000) await searches.updateOne(lock, { $set: { lockUntil: new Date(Date.now() + budget) } });
+      const secrets = decryptSecrets(user, vault), exchange = await rates();
       for (const source of search.sources) {
         if (stopping) break;
         const started = performance.now();
         const context = { userId: user._id.toString(), searchId: search._id.toString(), source };
         logger.info('scan.started', context);
         try {
-          if (source === 'ebay' && (!secrets.ebayClientId || !secrets.ebayClientSecret)) throw new Error('Add your eBay credentials in Settings.');
-          const result = await scan({ source, search, user, secrets });
+          if (source === 'ebay' && !(ebayKeys.clientId && ebayKeys.clientSecret)) throw new Error('eBay isn’t available on this server right now.');
+          const result = await scan({ source, search, user, secrets, ebayKeys, rates: exchange });
           if (!await searches.findOne({ ...snapshot, active: true })) break;
           // Read current destinations: credentials may have changed during a slow scan.
           const latestUser = await users.findOne({ _id: user._id });
           if (!latestUser) break;
           await recordResults(latestUser, search, source, result);
-          await searches.updateOne(snapshot, { $set: { [`knownProductIds.${source}`]: [...new Set([...(result.knownProductIds || []), ...(search.knownProductIds?.[source] || [])])].slice(0, 2000), [`statuses.${source}`]: { ok: !result.warning, message: result.warning || `${result.items.length} matches from ${result.scanned} listings`, checkedAt: new Date() } }, $addToSet: { initializedSources: source } });
+          await searches.updateOne(snapshot, { $set: { [`knownProductIds.${source}`]: [...new Set([...(result.knownProductIds || []), ...(search.knownProductIds?.[source] || [])])].slice(0, 5000), [`statuses.${source}`]: { ok: !result.warning, message: result.warning || `${result.items.length} matches from ${result.scanned} listings`, checkedAt: new Date() } }, $addToSet: { initializedSources: source } });
           logger.info('scan.completed', { ...context, count: result.items.length, durationMs: Math.round(performance.now() - started) });
         } catch (error) {
           logger.warn('scan.failed', { ...context, durationMs: Math.round(performance.now() - started), errorName: error.name });
@@ -142,7 +146,8 @@ export function createWorker({ db, vault, scan = scanMarketplace, send = sendAle
       if (!user || user.settings?.browserNotifications === false || job.readAt) {
         await notifications.updateOne(lock, { $set: { pushState: 'skipped' } });
       } else {
-        const result = await push.deliver(job.userId, pushPayload(job, await matches.findOne({ _id: job.matchId }, { projection: { price: 1, currency: 1, image: 1 } })));
+        const match = await matches.findOne({ _id: job.matchId }, { projection: { price: 1, currency: 1, image: 1, marketplace: 1 } });
+        const result = await push.deliver(job.userId, pushPayload(job, match, job.currency ? (await rates()).rates : null));
         if (!result.targets) await notifications.updateOne(lock, { $set: { pushState: 'none' } });
         else if (result.delivered || !result.failed || attempts >= 4) await notifications.updateOne(lock, { $set: { pushState: result.delivered ? 'sent' : 'failed', pushAttempts: attempts } });
         else await notifications.updateOne(lock, { $set: { pushAttempts: attempts, pushRetryAt: new Date(Date.now() + 30000 * attempts) } });

@@ -80,3 +80,11 @@ test('push text handles unusual prices', () => {
   assert.equal(pushPayload({ _id: 'a', title: 'x', source: 'vinted' }, { price: '12.5', currency: 'EUR' }).body, '€12.50 on Vinted');
   assert.equal(pushPayload({ _id: 'a', title: 'x', source: 'vinted' }, { price: '9', currency: '??' }).body, '9 ?? on Vinted');
 });
+
+test('push text names the country and converts the price into the search’s currency', () => {
+  const rates = { EUR: 1, GBP: 0.86, PLN: 4.25 };
+  assert.equal(pushPayload({ _id: 'a', title: 'x', source: 'vinted', currency: 'GBP', searchName: 'Jackets' }, { price: '45', currency: 'EUR', marketplace: 'www.vinted.fr' }, rates).body, '€45 (≈ £39) on Vinted France for Jackets');
+  assert.equal(pushPayload({ _id: 'a', title: 'x', source: 'vinted', currency: 'GBP' }, { price: '30', currency: 'GBP', marketplace: 'www.vinted.co.uk' }, rates).body, '£30 on Vinted UK');
+  assert.equal(pushPayload({ _id: 'a', title: 'x', source: 'ebay', currency: 'EUR' }, { price: '20', currency: 'GBP', marketplace: 'EBAY_GB' }, null).body, '£20 on eBay UK');
+  assert.equal(pushPayload({ _id: 'a', title: 'x', source: 'vinted', currency: 'EUR' }, { price: '200', currency: 'PLN', marketplace: 'www.vinted.pl' }, rates).body, 'PLN\u00a0200 (≈ €47) on Vinted Poland');
+});

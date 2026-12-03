@@ -1,18 +1,33 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { countries, ebaySites, searchTerms } from '../shared/markets.js';
+import { searchMarkets } from './schema.js';
 
 export function decryptSecrets(user, vault) {
   return Object.fromEntries(Object.entries(user.secrets || {}).map(([k, v]) => [k, vault.open(v)]));
 }
 
+// What one scan covers: each search term on each chosen site, with the budget's currency.
+// Roughly 15 seconds per term and site at worst (probe, pages, request spacing).
+export function scanPlan(source, search, settings = {}) {
+  const markets = searchMarkets(search, settings);
+  const sites = source === 'vinted'
+    ? markets.vintedRegions.map(country => ({ country, domain: countries[country].domain, currency: countries[country].currency }))
+    : markets.ebayRegions.map(country => ({ country, currency: ebaySites[country].currency }));
+  const terms = searchTerms(search.query);
+  return { sites, terms, currency: markets.currency, timeoutMs: Math.min(900000, Math.max(120000, 60000 + 15000 * terms.length * sites.length)) };
+}
+
 // Credentials travel over stdin, never process arguments, logs, or a shared env.
-export function scanMarketplace({ source, search, user, secrets }) {
+// Only what a scan needs is sent: the server's eBay keys and the account's DeepL key.
+export function scanMarketplace({ source, search, user, secrets = {}, ebayKeys = {}, rates }) {
+  const plan = scanPlan(source, search, user.settings);
   return new Promise((resolve, reject) => {
     const python = process.env.PYTHON_BIN || (existsSync('.venv/bin/python') ? '.venv/bin/python' : 'python3');
     const child = spawn(python, ['-m', 'listing_monitor.bridge'], { stdio: ['pipe', 'pipe', 'ignore'],
       env: { PATH: process.env.PATH, PYTHONUNBUFFERED: '1', PYTHONPATH: process.cwd(), HOME: process.env.HOME } });
     let output = '';
-    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('The marketplace timed out. The search will retry automatically.')); }, 120000);
+    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('The marketplace timed out. The search will retry automatically.')); }, plan.timeoutMs);
     child.on('error', () => { clearTimeout(timer); reject(new Error('The search worker could not start. Check the Python installation.')); });
     child.stdout.on('data', data => {
       output += data;
@@ -27,7 +42,11 @@ export function scanMarketplace({ source, search, user, secrets }) {
         else resolve(result);
       } catch { reject(new Error('The search worker returned an invalid response.')); }
     });
-    child.stdin.end(JSON.stringify({ source, search, settings: user.settings, secrets, userId: user._id.toString() }));
+    child.stdin.end(JSON.stringify({
+      source, search, settings: user.settings, userId: user._id.toString(),
+      sites: plan.sites, terms: plan.terms, currency: plan.currency, rates: rates?.rates || null,
+      secrets: { deeplApiKey: secrets.deeplApiKey || '', ...(source === 'ebay' && { ebayClientId: ebayKeys.clientId || '', ebayClientSecret: ebayKeys.clientSecret || '' }) },
+    }));
   });
 }
 

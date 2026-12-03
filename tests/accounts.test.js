@@ -12,8 +12,8 @@ beforeEach(async () => { sent.length = 0; for (const name of ['users', 'sessions
 
 test('a new user signs up, gets Vinted defaults and a recovery key, and can log out and back in', async () => {
   const { agent, user, recoveryKey, cookie } = await signup(env.app, 'New_User');
-  assert.equal(user.username, 'new_user'); assert.deepEqual(user.settings.vintedRegions, ['GB']);
-  assert.equal(user.configured.ebayClientSecret, false); assert.ok(recoveryKey.length >= 40);
+  assert.equal(user.username, 'new_user'); assert.deepEqual(user.settings.vintedRegions, ['GB']); assert.equal(user.settings.currency, 'GBP');
+  assert.equal(user.ebayAvailable, false); assert.equal(user.configured.ebayClientSecret, undefined); assert.ok(recoveryKey.length >= 40);
   assert.match(cookie[0], /HttpOnly/); assert.match(cookie[0], /SameSite=Lax/);
   const me = await agent.get('/api/me'); assert.equal(me.status, 200);
   assert.equal(me.body.user.passwordHash, undefined); assert.equal(me.body.user.secrets, undefined);
@@ -42,28 +42,36 @@ test('cross-origin writes and requests without the required custom header are re
 
 test('settings persist across new application instances and are isolated; secrets are encrypted and never echoed', async () => {
   const a = await signup(env.app, 'account_a'), b = await signup(env.app, 'account_b');
-  const secret = 'private-ebay-secret';
-  const result = await send(a.agent, 'patch', '/settings', { settings: { pollInterval: 300, vintedRegions: ['FR', 'HU'] }, credentials: { ebayClientId: 'app-id', ebayClientSecret: secret, telegramBotToken: '123456:abc_secret', telegramChatId: '123456' } });
+  const secret = 'private-deepl-secret';
+  const result = await send(a.agent, 'patch', '/settings', { settings: { pollInterval: 300, vintedRegions: ['FR', 'HU'] }, credentials: { deeplApiKey: secret, telegramBotToken: '123456:abc_secret', telegramChatId: '123456' } });
   assert.equal(result.status, 200); assert.ok(!JSON.stringify(result.body).includes(secret));
   const persisted = await env.db.collection('users').findOne({ username: 'account_a' });
-  assert.notEqual(persisted.secrets.ebayClientSecret, secret); assert.equal(env.vault.open(persisted.secrets.ebayClientSecret), secret);
+  assert.notEqual(persisted.secrets.deeplApiKey, secret); assert.equal(env.vault.open(persisted.secrets.deeplApiKey), secret);
   assert.notEqual(persisted.passwordHash, testPassword);
   const restarted = await createApp({ db: env.db, vault: env.vault });
   const fresh = request.agent(restarted);
   await send(fresh, 'post', '/auth/login', { username: 'account_a', password: testPassword });
   assert.equal((await fresh.get('/api/me')).body.user.settings.pollInterval, 300);
   const other = (await b.agent.get('/api/me')).body.user;
-  assert.equal(other.settings.pollInterval, 120); assert.equal(other.configured.ebayClientSecret, false);
+  assert.equal(other.settings.pollInterval, 120); assert.equal(other.configured.deeplApiKey, false);
   assert.equal((await send(a.agent, 'patch', '/settings', { settings: { pollInterval: 1 } })).status, 400);
-  assert.equal((await send(a.agent, 'patch', '/settings', { credentials: { vintedProxy: 'file:///etc/passwd' } })).status, 400);
+  // Marketplace keys and proxies are server-wide now; accounts can't store them.
+  for (const credentials of [{ vintedProxy: 'http://proxy.example:8080' }, { ebayProxy: 'file:///etc/passwd' }, { ebayClientId: 'app', ebayClientSecret: 'secret' }]) {
+    assert.equal((await send(a.agent, 'patch', '/settings', { credentials })).status, 400);
+  }
 });
 
-test('eBay is gated until both keys exist and a user can create, edit, pause, resume and delete a search', async () => {
-  const { agent } = await signup(env.app, 'searcher');
+test('eBay works for everyone once the server has keys, and a user can create, edit, pause, resume and delete a search', async () => {
+  const { agent: withoutKeys } = await signup(env.app, 'searcher');
   const input = { name: 'Vintage jacket', query: 'adidas jacket', sources: ['ebay'], maxPrice: 40 };
-  assert.equal((await send(agent, 'post', '/searches', input)).status, 400);
-  await send(agent, 'patch', '/settings', { credentials: { ebayClientId: 'app', ebayClientSecret: 'secret' } });
+  const refused = await send(withoutKeys, 'post', '/searches', input);
+  assert.equal(refused.status, 400); assert.match(refused.body.error, /eBay isn’t available/);
+  const withEbay = await createApp({ db: env.db, vault: env.vault, ebayKeys: { clientId: 'server-app', clientSecret: 'server-secret' } });
+  const agent = request.agent(withEbay);
+  await send(agent, 'post', '/auth/login', { username: 'searcher', password: testPassword });
+  assert.equal((await agent.get('/api/me')).body.user.ebayAvailable, true);
   const created = await send(agent, 'post', '/searches', input); assert.equal(created.status, 201);
+  assert.deepEqual(created.body.search.ebayRegions, ['GB']); assert.equal(created.body.search.currency, 'GBP');
   const id = created.body.search._id;
   assert.equal(created.body.search.userId, undefined);
   assert.equal((await send(agent, 'put', `/searches/${id}`, { ...input, query: 'nike jacket', minPrice: 10 })).status, 200);
@@ -77,7 +85,8 @@ test('eBay is gated until both keys exist and a user can create, edit, pause, re
 
 test('price, source, category and region input validation prevents malformed searches', async () => {
   const { agent } = await signup(env.app, 'validation');
-  for (const fields of [{ minPrice: 100, maxPrice: 10 }, { sources: [] }, { sources: ['unknown'] }, { vintedCatalogIds: ['not-a-number'] }, { query: '' }, { active: 'yes' }]) {
+  for (const fields of [{ minPrice: 100, maxPrice: 10 }, { sources: [] }, { sources: ['unknown'] }, { vintedCatalogIds: ['not-a-number'] }, { query: '' }, { query: ' , ,' }, { query: 'a, b, c, d, e, f' }, { active: 'yes' },
+    { vintedRegions: [] }, { vintedRegions: ['XX'] }, { vintedRegions: ['https://localhost'] }, { ebayRegions: ['PL'] }, { currency: 'USD' }, { currency: 'gbp' }]) {
     assert.equal((await send(agent, 'post', '/searches', { name: 'Test', query: 'camera', ...fields })).status, 400);
   }
   assert.equal((await send(agent, 'patch', '/settings', { settings: { vintedRegions: [] } })).status, 400);

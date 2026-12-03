@@ -1,90 +1,203 @@
-import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AnimatePresence, m, useInView, useReducedMotion } from 'framer-motion';
-import { ArrowUpRight, ArrowRight, Check, ChevronDown, Pause, RotateCcw, Send } from 'lucide-react';
-import { Logo, BrandLogo } from './ui';
+import { m, useReducedMotion } from 'framer-motion';
+import { ArrowRight, ArrowUpRight, Bell, ChevronDown, Coins, ListPlus, Mail, MoonStar, Search, SlidersHorizontal, Smartphone } from 'lucide-react';
+import { countries, countryCodes, regionGroups, ebaySiteCodes } from '../shared/markets.js';
+import { Logo, BrandLogo, Flag } from './ui';
 import { ThemeControl } from './theme';
 import { useSession } from './session';
 import './landing.css';
 
-const steps = [
-  { title: 'A new listing', text: 'Someone posts the thing you’ve been looking for. Scout checks your marketplaces in the background.' },
-  { title: 'Your kind of find', text: 'The right keywords. Within your budget. Scout checks the listing against your search.' },
-  { title: 'Your notification', text: 'Your match appears in Scout. Add email or your Telegram bots when you want an extra heads-up.' },
+const joinNames = names => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+const countryList = codes => joinNames(codes.map(code => ['NL', 'GB'].includes(code) ? `the ${countries[code].name}` : countries[code].name));
+
+// Example finds, shown on the phone in the hero. Prices and places are illustrative.
+const notices = [
+  { image: 'film-camera', title: 'Pentax K1000 35mm film camera', detail: '£85 on Vinted UK for Film camera', time: 'now' },
+  { image: 'leather-jacket', title: 'Leather biker jacket, black', detail: '€45 (≈ £39) on Vinted France for Weekend jacket', time: '2m ago' },
+  { image: 'sneakers', title: 'New Balance 990v5, grey', detail: '£72 on eBay UK for Running trainers', time: '9m ago' },
 ];
+
+const features = [
+  { icon: ListPlus, title: 'Several things, one search', text: 'Type “leather jacket, bomber jacket” and Scout looks for each, up to five in one search.' },
+  { icon: Coins, title: 'A budget that travels', text: 'Set it in pounds, euros, złoty or forint. Scout converts it for every country at today’s rate.' },
+  { icon: Smartphone, title: 'Alerts on your phone', text: 'Add Scout to your Home Screen and turn on notifications. Works on iPhone and Android.' },
+  { icon: SlidersHorizontal, title: 'Filters that matter', text: 'Only the brands you want. Skip sizes that won’t fit and words like “kids” or “damaged”.' },
+  { icon: Mail, title: 'Email and Telegram too', text: 'Send any search to your inbox or to Telegram chats, as well as the app.' },
+  { icon: MoonStar, title: 'A quiet start', text: 'The first check fills your feed quietly. Alerts start with what’s new.' },
+];
+
 const examples = [
-  { image: 'leather-jacket', title: 'The jacket with a past.', search: 'Leather jacket', budget: 'Under €60', bot: 'Wardrobe finds', alt: 'Vintage black leather jacket hanging in a wooden wardrobe', width: 700, height: 933 },
-  { image: 'film-camera', title: 'Your next weekend obsession.', search: '35mm film camera', budget: 'Under €100', bot: 'Camera alerts', alt: 'Silver and black 35mm film camera on a pale tabletop', width: 1000, height: 1333 },
-  { image: 'sneakers', title: 'That pair. In your size.', search: 'Running trainers', budget: 'Under €80', bot: 'Daily finds', alt: 'Grey trainers with yellow and red accents', width: 600, height: 750 },
+  { image: 'leather-jacket', title: 'The jacket with a past.', search: 'leather jacket, bomber jacket', where: 'Vinted in the UK and Western Europe', budget: 'Up to £60', price: '€45', source: 'vinted', alerts: 'Phone and Telegram', alt: 'Vintage black leather jacket hanging in a wooden wardrobe', width: 700, height: 933 },
+  { image: 'film-camera', title: 'Your next weekend obsession.', search: '35mm film camera, rangefinder', where: 'Vinted in Eastern Europe, eBay Germany', budget: 'Up to €100', price: '€85', source: 'ebay', alerts: 'Phone and email', alt: 'Silver and black 35mm film camera on a pale tabletop', width: 1000, height: 1333 },
+  { image: 'sneakers', title: 'That pair. In your size.', search: 'running trainers size 9', where: 'Vinted UK and eBay UK', budget: 'Up to £80', price: '£72', source: 'vinted', alerts: 'Phone', alt: 'Grey trainers with yellow and red accents', width: 600, height: 750 },
 ];
+
 const questions = [
-  ['How quickly will I hear about a listing?', 'Scout checks on the schedule you set and sends an alert when a scan finds a new match. Timing depends on your check interval and marketplace availability. It gives you a head start without keeping the app open; it cannot guarantee you’ll be first.'],
-  ['Do I need a Vinted account?', 'No. Scout searches public Vinted listings. Choose your region and start a search. Availability depends on whether Vinted accepts requests from your server.'],
-  ['Can I use eBay too?', 'Yes. Add your own eBay production App ID and Cert ID in Settings, test the connection, and include eBay in your searches. Vinted is available by default.'],
-  ['Where will I receive my notifications?', 'Every match appears in your Scout feed. You can also enable email notifications or connect Telegram bots. Choose the extra destinations you want for each search.'],
-  ['Can different searches send to different Telegram bots?', 'Yes. Add your bots in Settings, then choose one or more for each search. Camera finds can go to one bot, clothing to another, or a search can notify both. Your bot credentials and settings belong only to your account.'],
-  ['Will it notify me about old listings?', 'The first scan builds your feed quietly by default. Notifications start with new matches after that. You can choose to include existing listings when you create a search.'],
+  ['How quickly will I hear about a listing?', 'Scout checks each active search on the schedule you choose, as often as every minute, and alerts you when a check finds something new. Marketplaces can be slow or busy at times, so Scout gives you a head start but can’t promise you’ll be first.'],
+  ['Do I need a Vinted or eBay account?', 'No. Scout searches public listings on Vinted and eBay for you. There’s nothing to connect and no keys to set up.'],
+  ['Which countries does Scout search?', `Vinted in ${countryCodes.length} countries. ${regionGroups.map(group => group.id === 'uk' ? 'The United Kingdom' : `${group.name}: ${countryList(group.countries)}`).join('. ')}. eBay in ${countryList(ebaySiteCodes)}. Each search has its own countries.`],
+  ['Which currency is my budget in?', 'The one you choose for each search. Scout suggests one from your countries, converts your budget for the others at the European Central Bank’s daily rate, and checks every listing against it.'],
+  ['Can one search look for several things?', 'Yes. Separate them with commas, like “leather jacket, bomber jacket”. Scout looks for each one, up to five per search, and tells you about each listing once.'],
+  ['How do notifications reach my phone?', 'Add Scout to your Home Screen. On iPhone (iOS 16.4 or later) tap Share, then Add to Home Screen. On Android, tap Install. Open Scout and turn on notifications. You can also get alerts by email or Telegram.'],
+  ['Will it tell me about old listings?', 'Not unless you ask. The first check fills your feed quietly, and alerts start with new listings after that. You can include existing listings when you create a search.'],
+  ['Can different searches alert different places?', 'Yes. Each search chooses its own: the app and your phone, email, one or more Telegram chats, or any mix.'],
 ];
 
-function Reveal({ children, className = '', ...props }) {
+function Reveal({ children, className = '', delay = 0, as = 'div', ...props }) {
+  const reduced = useReducedMotion(), Tag = m[as];
+  return <Tag className={className} initial={reduced ? false : { opacity: 0, y: 18 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, amount: .15 }} transition={{ duration: .55, delay }} {...props}>{children}</Tag>;
+}
+
+function Radar({ live = true }) {
+  return <span className={`lp-radar ${live ? 'is-live' : ''}`} aria-hidden="true"><span className="radar"><span className="radar-sweep" /><i /><i /><i /></span></span>;
+}
+
+function HeroPhone() {
   const reduced = useReducedMotion();
-  return <m.div className={className} initial={reduced ? false : { opacity: 0, y: 22 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, amount: .12 }} transition={{ duration: .65 }} {...props}>{children}</m.div>;
-}
-
-function MatchNotice({ compact = false, destinations = [], channel = 'Scout' }) {
-  return <div className={`sl-notification ${compact ? 'sl-notification-compact' : ''}`}>
-    <div className="sl-notification-top"><span className="sl-notice-symbol" aria-hidden="true">{channel === 'Telegram' ? <BrandLogo source="telegram" /> : channel === 'Email' ? '@' : 's.'}</span><span>{channel === 'Telegram' ? destinations.join(' + ') || 'Your selected bots' : channel === 'Email' ? 'Scout · Email alert' : 'Scout · New match'}</span><small>Example alert</small></div>
-    <div className="sl-notification-body"><img src="/landing/film-camera.webp" alt="" width="56" height="64" decoding="async" /><div><strong>Found: 35mm film camera</strong><p>€85 · Vinted · Matches your search</p><span>Open listing <ArrowUpRight size={13} aria-hidden="true" /></span></div></div>
+  return <div className="lp-phone-scene" aria-label="Example: three new finds arrive as phone notifications" role="img">
+    <div className="lp-phone" aria-hidden="true">
+      <div className="lp-phone-screen">
+        <span className="lp-phone-island" />
+        <span className="lp-phone-time">9:41</span>
+        <span className="lp-phone-date">Saturday</span>
+        <div className="lp-phone-stack">{notices.map((notice, index) => <m.div className="lp-notice" key={notice.title} initial={reduced ? false : { opacity: 0, y: -14, scale: .96 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ duration: .45, delay: reduced ? 0 : .5 + (notices.length - 1 - index) * .7 }}>
+          <img className="lp-notice-icon" src="/icons/icon-192.png" alt="" width="36" height="36" />
+          <div className="lp-notice-text"><span className="lp-notice-app">Scout<small>{notice.time}</small></span><strong>{notice.title}</strong><span>{notice.detail}</span></div>
+          <img className="lp-notice-photo" src={`/landing/${notice.image}.webp`} alt="" width="44" height="44" decoding="async" />
+        </m.div>)}</div>
+      </div>
+    </div>
+    <m.div className="lp-watch-chip" aria-hidden="true" initial={reduced ? false : { opacity: 0, x: -16 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: .5, delay: reduced ? 0 : .3 }}>
+      <Radar /><span><strong>Watching 3 searches</strong><small>18 countries · every 2 min</small></span>
+    </m.div>
   </div>;
 }
 
-function ProcessDemo() {
-  const reduced = useReducedMotion(), ref = useRef(null), visible = useInView(ref, { amount: .35 });
-  const [step, setStep] = useState(reduced ? 2 : 0), [playing, setPlaying] = useState(!reduced);
-  const [pageVisible, setPageVisible] = useState(true), [channel, setChannel] = useState('Scout'), [destinations, setDestinations] = useState(['Camera alerts', 'Weekend finds']);
-  useEffect(() => {
-    const update = () => setPageVisible(!document.hidden);
-    document.addEventListener('visibilitychange', update);
-    return () => document.removeEventListener('visibilitychange', update);
-  }, []);
-  useEffect(() => {
-    if (reduced) { setPlaying(false); setStep(2); }
-  }, [reduced]);
-  useEffect(() => {
-    if (!playing || !visible || !pageVisible || reduced) return;
-    if (step === 2) { setPlaying(false); return; }
-    const timer = setTimeout(() => setStep(value => value + 1), 3200);
-    return () => clearTimeout(timer);
-  }, [step, playing, visible, pageVisible, reduced]);
-  const selectStep = value => { setStep(value); setPlaying(false); };
-  const toggleDestination = name => setDestinations(value => value.includes(name) ? value.filter(item => item !== name) : [...value, name]);
-  return <div className="sl-demo" ref={ref}>
-    <div className="sl-demo-controls"><div className="sl-demo-label"><span className="sl-status-dot" /> A SEARCH IN ACTION</div><div className="sl-demo-steps" role="group" aria-label="Explore how Scout works">{steps.map((item, index) => <button key={item.title} type="button" className={`sl-demo-step ${step === index ? 'is-current' : ''}`} aria-pressed={step === index} onClick={() => selectStep(index)}><span className="sl-step-number">0{index + 1}</span>{step === index && playing && visible && pageVisible && !reduced && <m.span className="sl-step-progress" initial={{ scaleX: 0 }} animate={{ scaleX: 1 }} transition={{ duration: 3.2, ease: "linear" }} />}<span><strong>{item.title}</strong><span className="sl-step-description">{item.text}</span></span></button>)}</div><button className="sl-replay" type="button" onClick={() => { if (playing) setPlaying(false); else { setStep(0); setPlaying(!reduced); } }}>{playing ? <Pause size={13} aria-hidden="true" /> : <RotateCcw size={13} aria-hidden="true" />}{playing ? 'Pause demo' : reduced ? 'Restart demo' : 'Replay demo'}</button></div>
-    <div className="sl-demo-screen"><div className="sl-screen-toolbar"><span>SCOUT / 35MM FILM CAMERA</span><span>0{step + 1} — 03</span></div><div className="sl-demo-stage"><AnimatePresence mode="wait" initial={false}><m.div className={`sl-demo-panel sl-demo-panel-${step}`} key={step} initial={reduced ? false : { opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: reduced ? 0 : -10 }} transition={{ duration: .28 }}>
-      {step === 0 && <><div className="sl-new-listing"><img src="/landing/film-camera.webp" alt="An example 35mm film camera listing" width="1000" height="1333" loading="lazy" /><span>NEW ON VINTED</span></div><div className="sl-listing-caption"><div><span>Just listed</span><h3>35mm film camera</h3></div><strong>€85</strong></div><p className="sl-demo-footnote">A new listing appears. Scout finds it on the next check.</p></>}
-      {step === 1 && <><div className="sl-match-summary"><img src="/landing/film-camera.webp" alt="" width="74" height="84" loading="lazy" /><div><span>CHECKING YOUR SEARCH</span><h3>Looks like your kind of find.</h3></div></div><div className="sl-match-rules">{[['Search', '35mm film camera'], ['Your budget', '€85 / under €100'], ['Marketplace', 'Vinted']].map(([label, value], index) => <m.div key={label} initial={reduced ? false : { opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: reduced ? 0 : index * .18 }}><span>{label}</span><strong>{value}</strong><Check size={17} aria-label="Matched" /></m.div>)}</div><div className="sl-match-confirmed"><span className="sl-status-dot" /> It’s a match. Ready to send.</div></>}
-      {step === 2 && <><div className="sl-destination-heading"><span>YOUR NOTIFICATIONS, YOUR CHOICE</span><h3>Found it.<br />You’re up.</h3></div><div className="sl-demo-channels" role="group" aria-label="Example notification channels">{['Scout', 'Email', 'Telegram'].map(name => <button type="button" key={name} aria-pressed={channel === name} onClick={() => setChannel(name)}>{name === 'Scout' ? 'In Scout' : name}<small>{name === 'Scout' ? 'Default' : 'Optional'}</small></button>)}</div>{channel === 'Telegram' && <div className="sl-demo-destinations" role="group" aria-label="Example Telegram destinations">{['Camera alerts', 'Weekend finds'].map(name => <button type="button" key={name} aria-pressed={destinations.includes(name)} onClick={() => toggleDestination(name)}><span>{destinations.includes(name) && <Check size={11} aria-hidden="true" />}</span>{name}</button>)}</div>}{(channel !== 'Telegram' || destinations.length) ? <m.div initial={reduced ? false : { opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}><MatchNotice channel={channel} destinations={destinations} /></m.div> : <div className="sl-feed-only"><strong>Just your Scout feed.</strong><p>Select a bot above to preview a Telegram alert.</p></div>}<p className="sl-demo-footnote">{channel === 'Telegram' ? 'Choose one bot, several, or keep this search in your feed.' : channel === 'Email' ? 'An optional email alert, with a link straight to the listing.' : 'Matches are saved here by default. No bot setup needed.'}</p></>}
-    </m.div></AnimatePresence></div><div className="sl-demo-disclaimer">Illustrative demo · timing and prices are examples</div></div>
+function MiniEditor() {
+  return <div className="lp-mini lp-mini-editor" aria-hidden="true">
+    <span className="lp-mini-label">Search for</span>
+    <span className="lp-mini-input">leather jacket, bomber jacket<i /></span>
+    <span className="lp-mini-terms"><b>leather jacket</b><b>bomber jacket</b></span>
+    <span className="lp-mini-row"><span><Flag code="GB" /><Flag code="FR" /><Flag code="DE" /> UK + Western Europe</span><span>Up to £60</span></span>
   </div>;
+}
+
+function MiniRadar() {
+  return <div className="lp-mini lp-mini-radar" aria-hidden="true">
+    <Radar />
+    <span><span className="lp-live"><i /> Live</span><strong>Watching 2 items</strong><small>14 countries · every 2 min</small></span>
+  </div>;
+}
+
+function MiniNotice() {
+  return <div className="lp-mini lp-mini-notice" aria-hidden="true">
+    <div className="lp-notice">
+      <img className="lp-notice-icon" src="/icons/icon-192.png" alt="" width="36" height="36" />
+      <div className="lp-notice-text"><span className="lp-notice-app">Scout<small>now</small></span><strong>Leather biker jacket</strong><span>€45 (≈ £39) on Vinted France</span></div>
+      <img className="lp-notice-photo" src="/landing/leather-jacket.webp" alt="" width="44" height="44" loading="lazy" />
+    </div>
+  </div>;
+}
+
+function CoverageMap() {
+  const tiles = [...countryCodes].sort((a, b) => countries[a].tile[1] - countries[b].tile[1] || countries[a].tile[0] - countries[b].tile[0]);
+  return <div className="lp-map" aria-hidden="true">{tiles.map(code => <span key={code} className={`lp-map-tile region-${countries[code].region}`} style={{ gridColumn: countries[code].tile[0] + 1, gridRow: countries[code].tile[1] + 1 }}><Flag code={code} /><b>{code}</b></span>)}</div>;
 }
 
 export default function Landing() {
-  const { user } = useSession(), reduced = useReducedMotion();
-  const heroRef = useRef(null), heroVisible = useInView(heroRef, { once: true, amount: .3 });
+  const { user } = useSession();
   const start = user ? '/app/searches/new' : '/signup';
-  return <div className="scout-landing">
-    <header className="sl-nav sl-wrap"><Logo /><nav aria-label="Main navigation"><a className="sl-nav-section" href="#how-it-works">How it works</a><a className="sl-nav-section" href="#your-searches">What’s on your list?</a><ThemeControl className="sl-theme-control" />{user ? <Link className="sl-nav-start" to="/app">Your dashboard <ArrowUpRight size={16} /></Link> : <><Link className="sl-login" to="/login">Log in</Link><Link className="sl-nav-start" to="/signup">Get started <ArrowUpRight size={16} /></Link></>}</nav></header>
+  return <div className="lp">
+    <header className="lp-header"><div className="lp-wrap lp-header-inner">
+      <Logo />
+      <nav aria-label="Main navigation" className="lp-nav">
+        <a href="#how-it-works">How it works</a><a href="#where">Where it looks</a><a href="#questions">Questions</a>
+      </nav>
+      <div className="lp-header-actions">
+        <ThemeControl />
+        {user ? <Link className="button primary small" to="/app">Open Scout</Link> : <><Link className="button ghost small lp-login" to="/login">Log in</Link><Link className="button primary small" to="/signup">Get started</Link></>}
+      </div>
+    </div></header>
+
     <main id="main" tabIndex={-1}>
-      <section className="sl-hero sl-wrap" ref={heroRef}>
-        <div className="sl-hero-copy"><Reveal><span className="sl-kicker">FOR THE THINGS WORTH FINDING</span><h1>The good ones<br /><em>don’t wait.</em></h1><p>Scout watches Vinted and eBay for new matches, so you can move before they’re gone. In-app alerts first. Email and Telegram when you want them.</p><div className="sl-hero-actions"><Link to={start} className="sl-button">Start your first search <ArrowUpRight size={18} aria-hidden="true" /></Link><a href="#how-it-works" className="sl-underlined">Watch it work <span aria-hidden="true">↘</span></a></div><span className="sl-hero-note">Your searches keep running. You get on with your day.</span></Reveal></div>
-        <div className="sl-hero-scene"><m.figure className="sl-hero-photo" initial={reduced ? false : { opacity: 0, y: 28, rotate: 3 }} animate={heroVisible ? { opacity: 1, y: 0, rotate: 0 } : undefined} transition={{ duration: .85, delay: .15 }}><img src="/landing/film-camera.webp" alt="A vintage silver and black film camera, the kind of find worth catching early" width="1000" height="1333" fetchPriority="high" /><span className="sl-photo-index">THE NEXT GOOD FIND / 001</span></m.figure><m.div className="sl-photo-small" initial={reduced ? false : { opacity: 0, x: -30, rotate: -12 }} animate={heroVisible ? { opacity: 1, x: 0, rotate: -7 } : undefined} transition={{ duration: .8, delay: .4 }}><img src="/landing/leather-jacket.webp" alt="A vintage leather jacket on a hanger" width="700" height="933" decoding="async" /><span>Something with a story.</span></m.div><m.div className="sl-hero-alert" initial={reduced ? false : { opacity: 0, y: 25 }} animate={heroVisible ? { opacity: 1, y: 0 } : undefined} transition={{ duration: .65, delay: .8 }}><MatchNotice compact /></m.div><div className="sl-hero-caption"><span className="sl-hero-sequence" aria-label="Posted, matched, notified">{["Posted", "Matched", "Notified"].map((label, index) => <m.span key={label} initial={reduced ? false : { opacity: .3, y: 5 }} animate={heroVisible ? { opacity: 1, y: 0 } : undefined} transition={{ duration: .35, delay: reduced ? 0 : 1.2 + index * .4 }}>{index > 0 && <span aria-hidden="true">→</span>}{label}</m.span>)}</span><span>Illustrative listings</span></div></div>
+      <section className="lp-hero lp-wrap" aria-labelledby="hero-title">
+        <Reveal className="lp-hero-copy">
+          <span className="lp-pill"><span className="dot dot-good" aria-hidden="true" /> Vinted across Europe, and eBay</span>
+          <h1 id="hero-title">The good ones<br /><em>don’t wait.</em></h1>
+          <p className="lp-lead">Tell Scout what you’re after. It keeps checking Vinted in {countryCodes.length} countries, and eBay, and your phone buzzes the moment something new turns up.</p>
+          <div className="lp-actions">
+            <Link to={start} className="button primary lp-button-lg">Start your first search <ArrowRight size={19} aria-hidden="true" /></Link>
+            <a href="#how-it-works" className="button secondary lp-button-lg">See how it works</a>
+          </div>
+          <ul className="lp-assurances">
+            <li>No Vinted or eBay account needed</li>
+            <li>Alerts on your phone, by email or Telegram</li>
+          </ul>
+        </Reveal>
+        <HeroPhone />
       </section>
-      <div className="sl-marketplaces sl-wrap"><span>Good places to look.<br /><strong>One place to keep watch.</strong></span><div><BrandLogo source="vinted" decorative={false} /><small>Ready from the start</small></div><div><BrandLogo source="ebay" decorative={false} /><small>Connect your own keys</small></div><div className="sl-marketplace-alerts"><span>Your notifications<small>In Scout · Email · Telegram</small></span></div></div>
-      <section className="sl-process sl-wrap" id="how-it-works"><Reveal className="sl-section-heading"><div><span className="sl-kicker">01 / THE HEAD START</span><h2>Posted. Matched.<br /><em>In your pocket.</em></h2></div><p>No constant refreshing.<br />A search that keeps looking. A notification when it finds something worth your attention.</p></Reveal><Reveal><ProcessDemo /></Reveal><p className="sl-timing-note">Scout checks on your schedule. Alerts follow each scan, subject to marketplace availability.</p></section>
-      <section className="sl-collection sl-wrap" id="your-searches"><Reveal className="sl-section-heading"><div><span className="sl-kicker">02 / WHATEVER YOU’RE INTO</span><h2>A good eye.<br /><em>Now with backup.</em></h2></div><p>One search for your camera. Another for your wardrobe. Give each its own budget, filters and notifications. Keep everything in Scout, or add email and Telegram.</p></Reveal><div className="sl-example-grid">{examples.map((item, index) => <Reveal className="sl-example" key={item.image}><div className="sl-example-image"><img src={`/landing/${item.image}.webp`} alt={item.alt} width={item.width} height={item.height} loading="lazy" decoding="async" /><span>0{index + 1}</span></div><h3>{item.title}</h3><div className="sl-example-details"><span>{item.search}</span><span>{item.budget}</span></div><div className="sl-example-route"><span>Scout feed +</span><strong>{item.bot}</strong><ArrowRight size={15} aria-hidden="true" /></div></Reveal>)}</div><div className="sl-collection-bottom"><p>Example searches. Yours can be as specific as you like.</p><Link to={start} className="sl-underlined">Put it on your list <ArrowUpRight size={16} aria-hidden="true" /></Link></div></section>
-      <section className="sl-faq sl-wrap"><Reveal><span className="sl-kicker">03 / GOOD TO KNOW</span><h2>A few things<br /><em>before you go.</em></h2></Reveal><div>{questions.map(([question, answer]) => <details key={question}><summary>{question}<ChevronDown size={17} aria-hidden="true" /></summary><p>{answer}</p></details>)}</div></section>
-      <section className="sl-closing"><div className="sl-wrap"><Reveal><span className="sl-kicker">YOUR NEXT FIND IS OUT THERE</span><h2>Less refreshing.<br /><em>More finding.</em></h2><Link to={start} className="sl-button sl-button-light">Start scouting <ArrowUpRight size={19} aria-hidden="true" /></Link></Reveal><div className="sl-closing-aside"><span className="sl-closing-star" aria-hidden="true">✳</span><p>Let Scout do the looking.<br />You’ll know when to look.</p></div></div></section>
+
+      <section className="lp-strip lp-wrap" aria-label="Where Scout looks and how it tells you">
+        <div><BrandLogo source="vinted" decorative={false} /><span><strong>{countryCodes.length} countries</strong><small>UK, Western and Eastern Europe</small></span></div>
+        <div><BrandLogo source="ebay" decorative={false} /><span><strong>{ebaySiteCodes.length} sites</strong><small>UK and 5 across Europe</small></span></div>
+        <div><span className="lp-strip-icon" aria-hidden="true"><Bell size={20} /></span><span><strong>Your alerts</strong><small>Phone · Email · Telegram</small></span></div>
+      </section>
+
+      <section className="lp-section lp-wrap" id="how-it-works" aria-labelledby="how-title">
+        <Reveal className="lp-heading"><span className="lp-kicker">How it works</span><h2 id="how-title">Posted. Matched.<br /><em>In your pocket.</em></h2><p>No more refreshing. A search that keeps looking, and a heads-up when it finds something worth your time.</p></Reveal>
+        <ol className="lp-steps">
+          {[[MiniEditor, 'Say what you’re after', 'Items, budget and the countries to look in. Add a few at once, separated by commas.'],
+            [MiniRadar, 'Scout keeps looking', 'Every active search is checked on your schedule, across every country you chose.'],
+            [MiniNotice, 'Your phone lights up', 'A new match lands as a notification, with the price in your currency. Tap to open the listing.']].map(([Mini, title, text], index) => <Reveal as="li" className="lp-step" key={title} delay={index * .08}>
+            <Mini />
+            <div className="lp-step-text"><span className="lp-step-number">{index + 1}</span><h3>{title}</h3><p>{text}</p></div>
+          </Reveal>)}
+        </ol>
+      </section>
+
+      <section className="lp-section lp-where" id="where" aria-labelledby="where-title"><div className="lp-wrap lp-where-inner">
+        <Reveal className="lp-where-copy">
+          <span className="lp-kicker">Where it looks</span>
+          <h2 id="where-title">One search.<br /><em>Most of Europe.</em></h2>
+          <p>Pick a region and Scout includes every country in it, or choose countries one at a time. eBay searches the UK, Germany, France, Italy, Spain and the Netherlands.</p>
+          <ul className="lp-regions">{regionGroups.map(group => <li key={group.id} className={`region-${group.id}`}><span className="lp-region-swatch" aria-hidden="true" /><strong>{group.name}</strong><span>{group.countries.length} {group.countries.length === 1 ? 'country' : 'countries'}</span></li>)}</ul>
+          <div className="lp-currency"><Coins size={20} aria-hidden="true" /><p><strong>£60 ≈ €70 ≈ 297 zł ≈ 27,600 Ft</strong><span>Your budget, converted for each country at the day’s rate.</span></p></div>
+        </Reveal>
+        <Reveal delay={.1}><CoverageMap /><p className="lp-map-caption">The {countryCodes.length} Vinted countries Scout can search, by region.</p></Reveal>
+      </div></section>
+
+      <section className="lp-section lp-wrap" aria-labelledby="features-title">
+        <Reveal className="lp-heading"><span className="lp-kicker">Made for the hunt</span><h2 id="features-title">Small things that<br /><em>make the difference.</em></h2></Reveal>
+        <ul className="lp-features">{features.map(({ icon: Icon, title, text }, index) => <Reveal as="li" key={title} delay={(index % 3) * .06}><span className="lp-feature-icon" aria-hidden="true"><Icon size={22} /></span><h3>{title}</h3><p>{text}</p></Reveal>)}</ul>
+      </section>
+
+      <section className="lp-section lp-wrap" id="your-searches" aria-labelledby="examples-title">
+        <Reveal className="lp-heading"><span className="lp-kicker">Whatever you’re into</span><h2 id="examples-title">A good eye.<br /><em>Now with backup.</em></h2><p>One search for your camera, another for your wardrobe. Each has its own items, countries, budget and alerts.</p></Reveal>
+        <div className="lp-examples">{examples.map((item, index) => <Reveal as="article" className="lp-example" key={item.image} delay={index * .08} aria-label={item.title}>
+          <div className="lp-example-media"><img src={`/landing/${item.image}.webp`} alt={item.alt} width={item.width} height={item.height} loading="lazy" decoding="async" /><span className="lp-example-new">New</span><span className="lp-example-source"><BrandLogo source={item.source} decorative={false} /></span></div>
+          <div className="lp-example-body">
+            <h3>{item.title}</h3>
+            <p className="lp-example-search"><Search size={15} aria-hidden="true" />{item.search}</p>
+            <dl><div><dt>Where</dt><dd>{item.where}</dd></div><div><dt>Budget</dt><dd>{item.budget}</dd></div><div><dt>Alerts</dt><dd>{item.alerts}</dd></div></dl>
+          </div>
+        </Reveal>)}</div>
+        <p className="lp-note">Example searches. Yours can be as broad or as specific as you like.</p>
+      </section>
+
+      <section className="lp-section lp-wrap lp-faq" id="questions" aria-labelledby="faq-title">
+        <Reveal className="lp-heading"><span className="lp-kicker">Good to know</span><h2 id="faq-title">A few things<br /><em>before you go.</em></h2></Reveal>
+        <div className="lp-questions">{questions.map(([question, answer]) => <details key={question}><summary>{question}<ChevronDown size={20} aria-hidden="true" /></summary><p>{answer}</p></details>)}</div>
+      </section>
+
+      <section className="lp-wrap lp-closing-wrap" aria-labelledby="closing-title">
+        <Reveal className="lp-closing">
+          <Radar />
+          <div><h2 id="closing-title">Less refreshing.<br /><em>More finding.</em></h2><p>Set up your first search in a minute. Scout takes it from there.</p></div>
+          <Link to={start} className="button primary lp-button-lg">Start scouting <ArrowUpRight size={19} aria-hidden="true" /></Link>
+        </Reveal>
+      </section>
     </main>
-    <footer className="sl-footer sl-wrap"><Logo /><Link to="/support">Support <ArrowUpRight size={14} /></Link><p>For the find. And the head start.</p><span>Independent of Vinted, eBay and Telegram.</span></footer>
+
+    <footer className="lp-footer lp-wrap"><Logo /><nav aria-label="Footer"><Link to="/support">Support</Link>{!user && <Link to="/login">Log in</Link>}</nav><p>Independent of Vinted, eBay and Telegram.</p></footer>
   </div>;
 }

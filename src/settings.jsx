@@ -1,14 +1,13 @@
 import { useEffect, useState } from 'react';
 import { useLocation, useSearchParams } from 'react-router-dom';
-import { ArrowUpRight, ChevronDown, LoaderCircle, PlugZap, MailCheck, SlidersHorizontal, KeyRound } from 'lucide-react';
+import { ChevronDown, LoaderCircle, PlugZap, MailCheck, SlidersHorizontal, KeyRound } from 'lucide-react';
 import { useSession } from './session';
 import { api, useAction } from './api';
-import { BrandLogo, PageHeader, Field, Submit, Switch, Status, Flag, ConfirmDialog, RecoveryKey, relative } from './ui';
+import { BrandLogo, PageHeader, Field, Submit, Switch, Status, Flag, RecoveryKey, relative } from './ui';
+import { countries, regionGroups, ebaySites, ebaySiteCodes } from '../shared/markets.js';
 import TelegramSettings, { TelegramRecovery } from './telegram';
 import { DeviceNotifications } from './notifications';
 import { ThemePicker } from './theme';
-
-const regions = { GB: 'United Kingdom', FR: 'France', DE: 'Germany', HU: 'Hungary', NL: 'Netherlands', IT: 'Italy', ES: 'Spain', PL: 'Poland' };
 
 function SettingsSection({ id, title, description, children }) {
   return <section className="settings-section" id={id} aria-labelledby={`${id}-title`}>
@@ -78,7 +77,7 @@ export default function Settings() {
   }, [location.hash]);
   const set = (key, value) => setSettings(s => ({ ...s, [key]: value }));
   const savePreferences = e => { e.preventDefault(); preferences.run(async notify => {
-    const { vintedRegions, ebayRegions, browserNotifications, notifications, theme, ...general } = settings;
+    const { vintedRegions, ebayRegions, currency, browserNotifications, notifications, theme, ...general } = settings;
     const result = await api('/settings', { method: 'PATCH', body: { settings: general, ...(translationKey && { credentials: { deeplApiKey: translationKey } }) } });
     setUser(result.user); setTranslationKey(''); notify('Preferences saved. They apply from the next check.');
   }); };
@@ -127,39 +126,20 @@ export default function Settings() {
   </>;
 }
 
-function RegionPicker({ values, onChange, allowed = Object.keys(regions) }) {
-  return <fieldset className="region-picker"><legend>Countries to search</legend><div>{allowed.map(region => <label key={region}>
-    <input type="checkbox" checked={values.includes(region)} onChange={e => onChange(e.target.checked ? [...values, region] : values.filter(v => v !== region))} />
-    <Flag code={region} /><span>{regions[region]}</span>
-  </label>)}</div></fieldset>;
+const connectionTone = (status, available) => !available ? 'off' : status?.ok ? 'good' : status?.checkedAt || status?.message ? 'warn' : 'off';
+
+function Coverage({ groups }) {
+  return <div className="coverage">{groups.map(group => <div className="coverage-group" key={group.name}>
+    <h3>{group.name}<span>{group.codes.length} {group.codes.length === 1 ? 'country' : 'countries'}</span></h3>
+    <ul>{group.codes.map(code => <li key={code}><Flag code={code} />{group.label(code)}</li>)}</ul>
+  </div>)}</div>;
 }
 
-function Credentials({ fields, values, setValues, configured }) {
-  return fields.map(([key, label, hint]) => <div className="credential-field" key={key}>
-    <Field label={label} hint={hint} type="password" autoComplete="new-password" value={values[key] || ''} onChange={e => setValues(v => ({ ...v, [key]: e.target.value }))} placeholder={values[key] === null ? 'Will be removed when you save' : configured[key] ? 'Saved securely · enter to replace' : 'Not configured'} />
-    {configured[key] && <button type="button" className="text-button" onClick={() => setValues(v => ({ ...v, [key]: v[key] === null ? '' : null }))}>{values[key] === null ? `Keep saved ${label}` : `Clear ${label}`}</button>}
-  </div>);
-}
-
-const connectionTone = (status, configured) => !configured ? 'off' : status?.ok ? 'good' : status?.checkedAt || status?.message ? 'warn' : 'off';
-
-function Integration({ source, title, intro, credentials = [], advanced = [], regionKey, allowedRegions }) {
-  const { user, setUser, refresh } = useSession(), [values, setValues] = useState({}), [selected, setSelected] = useState(regionKey ? user.settings[regionKey] : []), action = useAction();
-  const [test, setTest] = useState(null), [disconnect, setDisconnect] = useState(false);
-  const status = test || user.connections[source];
-  const allFields = [...credentials, ...advanced];
-  const configured = source === 'vinted' || credentials.every(([key]) => user.configured[key]);
-  const dirty = Object.values(values).some(v => v === null || v?.trim()) || (regionKey && selected.join() !== user.settings[regionKey].join());
-  const tone = connectionTone(status, configured);
-  const save = async notify => {
-    if (regionKey && !selected.length) throw new Error('Choose at least one country.');
-    const updated = Object.fromEntries(Object.entries(values).filter(([, v]) => v === null || v.trim()));
-    if (!Object.keys(updated).length && !regionKey) { notify('Your keys are already saved. Test the connection when you’re ready.', 'info'); return; }
-    const result = await api('/settings', { method: 'PATCH', body: { ...(Object.keys(updated).length && { credentials: updated }), ...(regionKey && { settings: { [regionKey]: selected } }) } });
-    setUser(result.user); setValues({}); setTest(null); notify('Saved. Test the connection to check it works.');
-  };
+// Vinted and eBay come with Scout: nothing to set up, only a reachability test.
+function Marketplace({ source, available, intro, groups }) {
+  const { user, refresh } = useSession(), action = useAction(), [test, setTest] = useState(null);
+  const status = test || user.connections[source], tone = connectionTone(status, available);
   const testConnection = () => action.run(async notify => {
-    if (dirty) throw new Error('Save your changes before testing the connection.');
     try { const result = await api(`/connections/${source}/test`, { method: 'POST' }); setTest(result); notify(result.message); }
     finally { await refresh(); }
   });
@@ -167,39 +147,26 @@ function Integration({ source, title, intro, credentials = [], advanced = [], re
     <div className={`connection-status connection-${tone}`}>
       <BrandLogo source={source} />
       <div className="connection-status-text">
-        <Status tone={tone}>{tone === 'good' ? 'Connected' : tone === 'warn' ? 'Needs attention' : configured ? 'Not tested yet' : 'Not set up'}</Status>
-        <p>{status?.message && (status.ok || tone === 'warn') ? status.message.replace(/^Connected\.\s*/, '') : configured ? 'Run a test to check Scout can reach it.' : intro}{status?.checkedAt && <span className="muted"> {relative(status.checkedAt).toLowerCase()}</span>}</p>
+        <Status tone={tone}>{tone === 'good' ? 'Connected' : tone === 'warn' ? 'Needs attention' : available ? 'Not tested yet' : 'Not available'}</Status>
+        <p>{status?.message && available ? status.message.replace(/^Connected\.\s*/, '') : available ? 'Run a test to check Scout can reach it.' : 'This server has no eBay keys yet.'}{available && status?.checkedAt && <span className="muted"> {relative(status.checkedAt).toLowerCase()}</span>}</p>
       </div>
-      <button className="button secondary" type="button" disabled={action.busy || !configured} onClick={testConnection}>{action.busy ? <LoaderCircle size={17} className="spin" /> : <PlugZap size={17} />} Test connection</button>
+      <button className="button secondary" type="button" disabled={action.busy || !available} onClick={testConnection}>{action.busy ? <LoaderCircle size={17} className="spin" /> : <PlugZap size={17} />} Test connection</button>
     </div>
-    <form onSubmit={e => { e.preventDefault(); action.run(save); }}>
-      {credentials.length > 0 && !configured && <p className="panel-help">Create production keys in the <a href="https://developer.ebay.com/my/keys" target="_blank" rel="noopener noreferrer">eBay Developers Program <ArrowUpRight size={14} /></a>, with access to the Browse API, then paste them here.</p>}
-      <Credentials fields={credentials} configured={user.configured} values={values} setValues={setValues} />
-      {regionKey && <RegionPicker values={selected} onChange={setSelected} allowed={allowedRegions} />}
-      {advanced.length > 0 && <details className="disclosure">
-        <summary><SlidersHorizontal size={18} aria-hidden="true" /> Advanced settings<ChevronDown className="disclosure-chevron" size={18} aria-hidden="true" /></summary>
-        <div className="disclosure-body"><Credentials fields={advanced} configured={user.configured} values={values} setValues={setValues} /></div>
-      </details>}
-      <div className="form-actions">
-        {source !== 'vinted' && credentials.some(([key]) => user.configured[key]) && <button type="button" className="button ghost danger push-left" onClick={() => setDisconnect(true)}>Disconnect</button>}
-        <Submit busy={action.busy} disabled={action.busy || !dirty}>Save changes</Submit>
-      </div>
-    </form>
-    {disconnect && <ConfirmDialog title={`Disconnect ${title}?`} text={`Your saved ${title} keys will be removed. Searches stop checking ${title} until you add keys again.`} confirm={`Disconnect ${title}`} busy={action.busy} onClose={() => setDisconnect(false)} onConfirm={() => action.run(async notify => {
-      const result = await api('/settings', { method: 'PATCH', body: { credentials: Object.fromEntries(allFields.map(([k]) => [k, null])) } });
-      setUser(result.user); setValues({}); setTest(null); setDisconnect(false); notify(`${title} disconnected.`);
-    })} />}
+    <p className="panel-help">{intro} Pick the countries for each search in the search editor.</p>
+    <Coverage groups={groups} />
   </section>;
 }
+
+const vintedGroups = regionGroups.map(group => ({ name: group.name, codes: group.countries, label: code => countries[code].name }));
+const ebayGroups = [{ name: 'eBay sites', codes: ebaySiteCodes, label: code => ebaySites[code].name.replace('eBay ', '') }];
 
 export function Connections() {
   const { user } = useSession(), [params, setParams] = useSearchParams();
   const active = ['vinted', 'ebay', 'telegram'].includes(params.get('tab')) ? params.get('tab') : 'vinted';
-  const ebayKeys = user.configured.ebayClientId && user.configured.ebayClientSecret;
   const verified = (user.telegramBots || []).filter(bot => bot.connection?.ok).length, bots = user.telegramBots?.length || 0;
   const choices = [
     { id: 'vinted', name: 'Vinted', kind: 'Marketplace', tone: connectionTone(user.connections.vinted, true), detail: user.connections.vinted?.ok ? 'Connected' : 'Ready' },
-    { id: 'ebay', name: 'eBay', kind: 'Marketplace', tone: connectionTone(user.connections.ebay, ebayKeys), detail: !ebayKeys ? 'Not set up' : user.connections.ebay?.ok ? 'Connected' : 'Keys saved' },
+    { id: 'ebay', name: 'eBay', kind: 'Marketplace', tone: connectionTone(user.connections.ebay, user.ebayAvailable), detail: !user.ebayAvailable ? 'Not available' : user.connections.ebay?.ok ? 'Connected' : 'Ready' },
     { id: 'telegram', name: 'Telegram', kind: 'Alerts', tone: verified ? 'good' : bots ? 'warn' : 'off', detail: bots ? `${bots} ${bots === 1 ? 'chat' : 'chats'}` : 'Not set up' },
   ];
   return <>
@@ -214,8 +181,8 @@ export function Connections() {
         <span className="connection-tab-text"><strong>{choice.name}</strong><small><span className={`dot dot-${choice.tone}`} aria-hidden="true" />{choice.detail}</small></span>
       </button>)}</div>
       <div role="tabpanel" id={`connection-panel-${active}`} aria-labelledby={`connection-tab-${active}`} className="connection-panel" key={active}>
-        {active === 'vinted' && <Integration source="vinted" title="Vinted" intro="Included with Scout. No account needed." regionKey="vintedRegions" advanced={[['vintedProxy', 'Vinted proxy (optional)', 'Only if Vinted blocks your server: http://user:password@host:port']]} />}
-        {active === 'ebay' && <Integration source="ebay" title="eBay" intro="Add your own eBay production keys to search eBay." regionKey="ebayRegions" allowedRegions={['GB', 'DE', 'FR', 'IT', 'ES', 'NL']} credentials={[['ebayClientId', 'Production App ID (Client ID)'], ['ebayClientSecret', 'Production Cert ID (Client secret)']]} advanced={[['ebayProxy', 'eBay proxy (optional)', 'Only if eBay blocks your server.']]} />}
+        {active === 'vinted' && <Marketplace source="vinted" available intro="Included with Scout, no Vinted account needed." groups={vintedGroups} />}
+        {active === 'ebay' && <Marketplace source="ebay" available={!!user.ebayAvailable} intro={user.ebayAvailable ? 'Included with Scout, no eBay account or keys needed.' : 'eBay searches appear here once the server is set up for them.'} groups={ebayGroups} />}
         {active === 'telegram' && <TelegramSettings />}
       </div>
     </div>

@@ -19,9 +19,14 @@ test('legacy import migrates configuration once without resetting an existing ac
     const agent = request.agent(env.app);
     assert.equal((await send(agent, 'post', '/auth/login', { username: 'existing_owner', password: testPassword })).status, 200);
     const me = (await agent.get('/api/me')).body.user;
-    assert.deepEqual(me.settings.vintedRegions, ['HU']); assert.equal(me.configured.ebayProxy, true);
+    assert.deepEqual(me.settings.vintedRegions, ['HU']);
+    // eBay keys and proxies are server-wide now, so none are copied into the account.
+    assert.deepEqual(Object.keys(me.configured).sort(), ['deeplApiKey', 'telegramBotToken', 'telegramChatId']);
+    const stored = await env.db.collection('users').findOne({ username: 'existing_owner' });
+    assert.deepEqual(Object.keys(stored.secrets), ['deeplApiKey']); assert.equal(stored.telegramBots.length, 1);
     const searches = (await agent.get('/api/searches')).body.searches;
     assert.equal(searches.length, 1); assert.deepEqual(searches[0].requiredBrands, ['boxraw']); assert.deepEqual(searches[0].sources, ['vinted', 'ebay']);
+    assert.deepEqual(searches[0].vintedRegions, ['HU']); assert.deepEqual(searches[0].ebayRegions, ['GB']); assert.equal(searches[0].currency, 'GBP');
     assert.equal((await stat(recoveryPath)).mode & 0o777, 0o600);
     const recovery = await readFile(recoveryPath, 'utf8'); assert.ok(recovery.includes('existing_owner'));
     assert.equal((await importProfile({ ...input, env: { ...input.env, IMPORT_PASSWORD: 'DoNotResetMe123!' } })).created, false);

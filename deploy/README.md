@@ -16,7 +16,7 @@ Run every `docker compose` command from this `deploy/` directory.
 
 1. **Proxmox LXC.** In the container's *Options → Features*, enable `nesting` (and `keyctl` for an unprivileged container), then restart it. Install Docker if `docker compose version` fails: `curl -fsSL https://get.docker.com | sh`.
 2. **Cloudflare.** In Zero Trust → *Networks → Tunnels*, open the tunnel and add a public hostname (called a *published application route* in newer dashboards): `scout.rubenlekli.com`, service type **HTTP**, URL **`web:3000`**. From the tunnel's install command, `docker run cloudflare/cloudflared:latest tunnel --no-autoupdate run --token <token>`, copy only the token. The `tunnel` container runs that command for you.
-3. **Settings.** Copy your existing `.env` to `deploy/.env` (or start from `../.env.example`) and add `TUNNEL_TOKEN=<token>`. Keep the same `ENCRYPTION_KEY`: saved Telegram and marketplace credentials cannot be decrypted without it. Confirm `DOCKER_APP_URL=https://scout.rubenlekli.com`, `DOCKER_COOKIE_SECURE=true` and `DOCKER_TRUST_PROXY=true`.
+3. **Settings.** Copy your existing `.env` to `deploy/.env` (or start from `../.env.example`) and add `TUNNEL_TOKEN=<token>`. Keep the same `ENCRYPTION_KEY`: saved Telegram credentials cannot be decrypted without it. Set `EBAY_CLIENT_ID` and `EBAY_CLIENT_SECRET`: every user searches eBay with these, and eBay is unavailable without them. Confirm `DOCKER_APP_URL=https://scout.rubenlekli.com`, `DOCKER_COOKIE_SECURE=true` and `DOCKER_TRUST_PROXY=true`.
 4. **Start.**
 
    ```bash

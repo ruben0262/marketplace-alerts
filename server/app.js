@@ -7,7 +7,8 @@ import { ObjectId } from 'mongodb';
 import { z } from 'zod';
 import { resolve } from 'node:path';
 import { hashPassword, verifyPassword, token, digest } from './security.js';
-import { defaults, username, password, searchSchema, settingsSchema, credentialsSchema, publicUser, publicSearch, regions, secretNames, botSchema, email } from './schema.js';
+import { defaults, username, password, searchSchema, settingsSchema, credentialsSchema, publicUser, publicSearch, regions, botSchema, email, searchMarkets } from './schema.js';
+import { createRates } from './rates.js';
 import { decryptSecrets, scanMarketplace, telegram } from './integrations.js';
 import { isSameOriginRequest } from './origins.js';
 import { migrateTelegramAccounts, migrateTelegramUser, telegramMigration, newBot, findBot, botSecrets, publicBot } from './telegram-bots.js';
@@ -18,7 +19,12 @@ const failure = (status, message) => Object.assign(new Error(message), { status 
 const objectId = id => { if (!/^[a-f\d]{24}$/i.test(id)) throw failure(404, 'Not found.'); return new ObjectId(id); };
 const SESSION_AGE = 7 * 86400000;
 
-export async function createApp({ db, vault, appUrl = 'http://localhost:5173', secureCookies = false, trustProxy = false, scan = scanMarketplace, sendTelegram = telegram, clientDirectory = 'dist', sendEmail = null, sendPush, logger = { info() {}, warn() {}, error() {} } }) {
+// eBay searches use the server's own keys (EBAY_CLIENT_ID / EBAY_CLIENT_SECRET), so
+// nobody has to create an eBay developer account.
+export const serverEbayKeys = (env = process.env) => ({ clientId: env.EBAY_CLIENT_ID || '', clientSecret: env.EBAY_CLIENT_SECRET || '' });
+
+export async function createApp({ db, vault, appUrl = 'http://localhost:5173', secureCookies = false, trustProxy = false, scan = scanMarketplace, sendTelegram = telegram, clientDirectory = 'dist', sendEmail = null, sendPush, ebayKeys = serverEbayKeys(), rates = createRates({ db }), logger = { info() {}, warn() {}, error() {} } }) {
+  const ebayAvailable = !!(ebayKeys.clientId && ebayKeys.clientSecret);
   await migrateTelegramAccounts(db);
   const push = createPushSender({ db, vault, ...(sendPush && { send: sendPush }) });
   const app = express();
@@ -44,7 +50,7 @@ export async function createApp({ db, vault, appUrl = 'http://localhost:5173', s
   const dummyHash = await hashPassword(token());
   const cookieOptions = { httpOnly: true, sameSite: 'lax', secure: secureCookies, path: '/', maxAge: SESSION_AGE };
   const origin = new URL(appUrl).origin;
-  const safeUser = user => ({ ...publicUser(user), emailDeliveryAvailable: !!sendEmail });
+  const safeUser = user => ({ ...publicUser(user), emailDeliveryAvailable: !!sendEmail, ebayAvailable });
   app.use('/api', (req, res, next) => {
     res.set('Cache-Control', 'no-store');
     if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) &&
@@ -82,7 +88,7 @@ export async function createApp({ db, vault, appUrl = 'http://localhost:5173', s
   }
 
   app.get('/api/health', async (req, res) => { await db.command({ ping: 1 }); res.json({ ok: true }); });
-  app.get('/api/meta', (req, res) => res.json({ regions, emailDeliveryAvailable: !!sendEmail }));
+  app.get('/api/meta', (req, res) => res.json({ regions, emailDeliveryAvailable: !!sendEmail, ebayAvailable }));
   async function sendVerification(user) {
     if (!sendEmail || !user.email) return false;
     const verificationToken = token();
@@ -234,11 +240,6 @@ export async function createApp({ db, vault, appUrl = 'http://localhost:5173', s
         update.$push = { telegramBots: { id: new ObjectId().toString(), name: 'My Telegram', createdAt: new Date(), ...changes } };
       }
     }
-    for (const integration of ['ebay', 'vinted']) {
-      if (Object.keys(credentials || {}).some(k => k.startsWith(integration)) || Object.keys(settings || {}).some(k => k.startsWith(integration))) {
-        set[`connections.${integration}`] = { ok: false, message: 'Configuration updated. Test the connection.' };
-      }
-    }
     if (!Object.keys(set).length && !update.$push) throw failure(400, 'No settings were supplied.');
     let user = await users.findOneAndUpdate(filter, update, { returnDocument: 'after' });
     if (!user) throw failure(409, 'Your account changed in another session. Reload and try again.');
@@ -312,38 +313,52 @@ export async function createApp({ db, vault, appUrl = 'http://localhost:5173', s
     const secrets = decryptSecrets(req.user, vault);
     let status;
     try {
-      if (source === 'ebay' && (!secrets.ebayClientId || !secrets.ebayClientSecret)) throw new Error('Add your eBay production App ID and Cert ID first.');
-      const result = await scan({ source, user: req.user, secrets, search: searchSchema.parse({ name: 'Connection test', query: 'boxraw', sources: [source] }) });
+      if (source === 'ebay' && !ebayAvailable) throw new Error('eBay isn’t available on this server yet.');
+      const search = searchSchema.parse({ name: 'Connection test', query: 'boxraw', sources: [source] });
+      // One site is enough to show the marketplace can be reached.
+      const markets = searchMarkets(search, req.user.settings);
+      const result = await scan({ source, user: req.user, secrets, ebayKeys, rates: await rates(), search: { ...search, ...markets, vintedRegions: markets.vintedRegions.slice(0, 1), ebayRegions: markets.ebayRegions.slice(0, 1) } });
       status = { ok: !result.warning, message: result.warning || `Connected. Search returned ${result.scanned} listings.` };
     } catch (error) { status = { ok: false, message: error.message }; }
     status.checkedAt = new Date();
-    const filter = { _id: req.user._id };
-    for (const key of secretNames) if (key.startsWith(source)) filter[`secrets.${key}`] = req.user.secrets?.[key] ?? null;
-    filter[`settings.${source}Regions`] = req.user.settings[`${source}Regions`];
-    await users.updateOne(filter, { $set: { [`connections.${source}`]: status } });
+    await users.updateOne({ _id: req.user._id }, { $set: { [`connections.${source}`]: status } });
     res.status(status.ok ? 200 : 422).json(status);
   });
   const ownSearch = req => ({ _id: objectId(req.params.id), userId: req.user._id });
   function verifySources(input, user) {
     if (input.emailAlerts && (!sendEmail || !user.email || !user.emailVerifiedAt)) throw failure(400, !sendEmail ? 'Email delivery is not configured on this server yet.' : 'Verify your email address before choosing email alerts.');
     if (input.telegramBotIds?.some(id => !findBot(user, id)?.botToken || !findBot(user, id)?.chatId)) throw failure(400, 'Choose Telegram destinations saved in your account.');
-    if (input.sources.includes('ebay') && (!user.secrets?.ebayClientId || !user.secrets?.ebayClientSecret)) throw failure(400, 'Connect your eBay credentials in Settings before adding an eBay search.');
+    if (input.sources.includes('ebay') && !ebayAvailable) throw failure(400, 'eBay isn’t available on this server yet.');
   }
+  // A search keeps its own countries and currency; the account remembers the latest
+  // choice so the next new search starts from it.
+  const withMarkets = (input, user) => ({ ...input, ...searchMarkets(input, user.settings) });
+  const rememberMarkets = (user, search) => users.updateOne({ _id: user._id }, { $set: { 'settings.vintedRegions': search.vintedRegions, 'settings.ebayRegions': search.ebayRegions, 'settings.currency': search.currency } });
+  const sameList = (a = [], b = []) => a.length === b.length && a.every((value, index) => value === b[index]);
+  app.get('/api/rates', async (req, res) => res.json(await rates()));
   app.get('/api/searches', async (req, res) => res.json({ searches: (await searches.find({ userId: req.user._id }).sort({ createdAt: -1 }).limit(100).toArray()).map(publicSearch) }));
   app.post('/api/searches', async (req, res) => {
-    const input = searchSchema.parse(req.body);
+    const input = withMarkets(searchSchema.parse(req.body), req.user);
     verifySources(input, req.user);
     await limit(`create-search:${req.user._id}`, 20, 60000);
     if (await searches.countDocuments({ userId: req.user._id }) >= 50) throw failure(400, 'You can have up to 50 searches.');
     const search = { ...input, telegramBotIds: input.telegramBotIds || [], emailAlerts: !!input.emailAlerts, inAppNotifications: input.inAppNotifications !== false, _id: new ObjectId(), userId: req.user._id, createdAt: new Date(), nextRunAt: new Date(), revision: 0, initializedSources: [], statuses: {} };
     await searches.insertOne(search);
+    await rememberMarkets(req.user, search);
     res.status(201).json({ search: publicSearch(search) });
   });
   app.put('/api/searches/:id', async (req, res) => {
-    const input = searchSchema.parse(req.body);
+    const input = withMarkets(searchSchema.parse(req.body), req.user);
     verifySources(input, req.user);
-    const search = await searches.findOneAndUpdate(ownSearch(req), { $set: { ...input, nextRunAt: new Date(), knownProductIds: {} }, $inc: { revision: 1 } }, { returnDocument: 'after' });
+    const current = await searches.findOne(ownSearch(req));
+    if (!current) throw failure(404, 'Search not found.');
+    // New words, marketplaces or countries bring in listings Scout hasn't seen; the next
+    // check files them quietly, like a new search, instead of alerting for each one.
+    const before = { ...current, ...searchMarkets(current, req.user.settings) };
+    const widened = current.query !== input.query || !sameList(current.sources, input.sources) || !sameList(before.vintedRegions, input.vintedRegions) || !sameList(before.ebayRegions, input.ebayRegions);
+    const search = await searches.findOneAndUpdate(ownSearch(req), { $set: { ...input, nextRunAt: new Date(), knownProductIds: {}, ...(widened && { initializedSources: [] }) }, $inc: { revision: 1 } }, { returnDocument: 'after' });
     if (!search) throw failure(404, 'Search not found.');
+    await rememberMarkets(req.user, search);
     res.json({ search: publicSearch(search) });
   });
   app.patch('/api/searches/:id', async (req, res) => {

@@ -2,10 +2,11 @@
 
 A mobile-first React app for finding products on Vinted and eBay, with a Node.js API, MongoDB accounts and per-user settings, and in-app notifications with optional email and private Telegram destinations. The existing Python marketplace adapters do the actual searches.
 
-- Landing page with Framer Motion transitions and reduced-motion support.
+- Landing page in the app's own design language, with a phone of example alerts, the Vinted country map, and reduced-motion support.
 - Email sign-up, email-or-username login, password changes, email verification, and recovery by email, one-time key or a verified private Telegram destination.
 - Overview, visual search builder, editable/pausable searches, matching listings, notifications, Connections tabs, and account preferences.
-- Vinted enabled for new accounts; eBay available only after each user adds their own production keys.
+- Vinted in 23 European countries, grouped into the UK, Western Europe and Eastern Europe; eBay UK, Germany, France, Italy, Spain and the Netherlands through the server's own eBay keys. Users never add marketplace keys or proxies.
+- One search can look for several items (comma-separated, up to five), in its own countries, with a budget in a currency of its choice that is converted for every country at the European Central Bank's daily rate.
 - MongoDB stores accounts, sessions, encrypted credentials, settings, searches, matching products, and delivery history.
 - Quiet first scans, per-destination cross-search deduplication, expiring worker leases, marketplace cooldowns, and retryable Telegram/email delivery.
 - Light/dark themes, browser notification preferences, and a mobile landing page with local photography and accessible process animations.
@@ -82,7 +83,7 @@ docker compose ps
 
 The deployment check verifies public-origin settings, MongoDB access/indexes, and SMTP TLS/authentication without sending mail. After the tunnel is online, open the public site and check signup, login and a fresh reset link. Containers restart unless explicitly stopped; enable Docker at server boot. A Docker healthcheck reports failures but does not itself restart an unhealthy running process.
 
-The background worker claims one search at a time and limits delivery bursts. Database leases permit multiple processes without concurrent work on one search. Scale modestly: Vinted and eBay impose their own rate limits, and each active search/region adds requests. Poll intervals are targets, not guarantees; slow searches can delay others. The default is two minutes, with a fifteen-minute cooldown after a marketplace failure. Search subprocesses have a two-minute hard timeout per source.
+The background worker claims one search at a time and limits delivery bursts. Database leases permit multiple processes without concurrent work on one search. Scale modestly: Vinted and eBay impose their own rate limits, and every item × country in a search adds requests (a search for 5 items across all 23 countries makes 115 catalogue requests per check, about a second apart). After the first check each request is a short probe that stops at listings already seen. Poll intervals are targets, not guarantees; slow searches can delay others. The default is two minutes, with a fifteen-minute cooldown after a marketplace failure. Search subprocesses have a time limit that grows with the number of items and countries (two to fifteen minutes per source), and the search's lease is extended to match.
 
 ## Import an existing profile
 
@@ -92,16 +93,28 @@ Normal startup never seeds an account, imports global credentials, or resets a p
 npm run import:profile
 ```
 
-The importer reads `config.yaml`, or `config.example.yaml` if no personal YAML exists. It migrates the Telegram/eBay credentials, both proxies, DeepL key, user agent, search filters, supported regions and scan preferences. Credentials are encrypted with AES-256-GCM. The password is hashed with scrypt. The one-time account recovery key is written to `.profile-recovery-key` with owner-only permissions. Save it privately. Remove `IMPORT_PASSWORD` after testing. An existing username is left unchanged on subsequent imports.
+The importer reads `config.yaml`, or `config.example.yaml` if no personal YAML exists. It migrates the Telegram credentials, DeepL key, user agent, search filters, supported regions and scan preferences. eBay keys and proxies are not imported: eBay runs on the server's `EBAY_CLIENT_ID` / `EBAY_CLIENT_SECRET`, and neither marketplace uses a proxy. Credentials are encrypted with AES-256-GCM. The password is hashed with scrypt. The one-time account recovery key is written to `.profile-recovery-key` with owner-only permissions. Save it privately. Remove `IMPORT_PASSWORD` after testing. An existing username is left unchanged on subsequent imports.
 
-New users sign up with an email address and receive their own blank configuration and a recovery key. Existing imported usernames still work in the “Email or username” login field; add an email later under Account & preferences. No user inherits imported environment credentials. Prices use each marketplace region's currency without conversion; select one region when a fixed-currency budget matters.
+New users sign up with an email address and receive their own blank configuration and a recovery key. Existing imported usernames still work in the “Email or username” login field; add an email later under Account & preferences. No user inherits imported environment credentials.
 
 ## Connections and per-search alerts
 
-Open **Connections** in the app navigation. Its Vinted, eBay and Telegram tabs keep marketplace credentials separate from account preferences:
+Open **Connections** in the app navigation. Its Vinted, eBay and Telegram tabs show what Scout can reach:
 
-- **Vinted:** enabled by default. Select regions and optionally configure a proxy, then test the connection.
-- **eBay:** add your own production App ID and Cert ID, select regions, and test. Both keys are required before a search can use eBay.
+- **Vinted:** included for everyone, no account or proxy. Shows the 23 countries by region and tests that Vinted can be reached.
+- **eBay:** included for everyone through the server's own keys. Set `EBAY_CLIENT_ID` and `EBAY_CLIENT_SECRET` (production keys with Browse API access from developer.ebay.com) in `.env`, or `deploy/.env` for Docker; both the web and worker processes read them. Without them eBay shows as unavailable and searches can't choose it. Keys users saved in earlier versions are ignored.
+- **Telegram:** add named destinations with a bot token and numeric chat ID. Open `@BotFather` to create a bot, start a chat with it, then save and test the destination. Several destinations can use different bots or chats. Credentials remain private to the account and are never returned to the browser; editing shows blank replacement fields.
+
+## Items, countries and currency
+
+Each search chooses where it looks in the search editor:
+
+- **Items:** separate several items with commas, such as `leather jacket, bomber jacket`. Each is searched separately (up to five), and a listing found by more than one is reported once.
+- **Vinted countries:** three region switches (UK, Western Europe, Eastern Europe) select or clear every country in the region, and the map selects single countries. A region partly chosen shows as mixed. At least one country stays selected.
+- **eBay sites:** UK, Germany, France, Italy, Spain and the Netherlands.
+- **Currency:** the budget's currency. It follows the chosen countries (one shared currency, otherwise pounds when the UK is included, otherwise euros) until someone picks one. Each country is asked for the budget in its own currency, rounded outwards, and every listing is then checked exactly in the search's currency using the ECB's daily reference rates (cached in MongoDB, refreshed every six hours, with an approximate fallback table if the ECB can't be reached). Phone alerts show the listing's price and, when it differs, roughly what it is in the search's currency, such as “€45 (≈ £39) on Vinted France”.
+
+New searches start from the countries and currency used last. Adding items or countries to a search fills the new results in quietly, as on a first check, so widening a search doesn't send a burst of older listings.
 - **Telegram:** add named destinations with a bot token and numeric chat ID. Open `@BotFather` to create a bot, start a chat with it, then save and test the destination. Several destinations can use different bots or chats. Credentials remain private to the account and are never returned to the browser; editing shows blank replacement fields.
 
 In each search, choose zero, one or several Telegram destinations. New searches enable **In-app notifications** by default; **Email alerts** are optional and require a verified email plus configured SMTP. Leaving Telegram unchecked does not prevent matching listings from appearing in the app. Routes apply to future finds; changing destinations does not replay old matches. Deleting a destination removes it from searches and cancels its pending deliveries. Imported single-bot accounts migrate automatically to a named destination without copying credentials to other users.

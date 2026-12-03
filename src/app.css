@@ -16,6 +16,7 @@
   --accent:#cf4a0e;--accent-hover:#b8400b;--accent-text:#c2410c;--accent-soft:#fff0e8;--on-accent:#fff;--brand:#ff7433;
   --good:#15803d;--good-soft:#e7f5ec;--warn:#b45309;--warn-soft:#fdf3e1;--bad:#dc2626;--bad-soft:#fdecec;
   --telegram:#229ed9;
+  --region-uk:#2563eb;--region-west:#0d9488;--region-east:#9333ea;
   --feature:#1c1c1f;--feature-2:#26262b;
   --shadow-sm:0 1px 2px rgb(24 24 27 / 6%);
   --shadow-md:0 10px 30px rgb(24 24 27 / 10%),0 1px 3px rgb(24 24 27 / 8%);
@@ -30,6 +31,7 @@
   --accent:#ff7433;--accent-hover:#ff8a52;--accent-text:#ff8a52;--accent-soft:#3a2117;--on-accent:#141416;
   --good:#4ade80;--good-soft:#13291b;--warn:#fbbf24;--warn-soft:#30260f;--bad:#f87171;--bad-soft:#3a1818;
   --feature:#1f1f23;--feature-2:#2a2a30;
+  --region-uk:#60a5fa;--region-west:#2dd4bf;--region-east:#c084fc;
   --shadow-sm:0 1px 2px rgb(0 0 0 / 30%);
   --shadow-md:0 12px 32px rgb(0 0 0 / 45%),0 1px 3px rgb(0 0 0 / 30%);
 }
@@ -408,6 +410,45 @@ body:has(.topbar) .toaster{top:calc(var(--safe-top) + 68px)}
 .editor-actions{position:sticky;bottom:0;z-index:20;display:flex;gap:10px;margin:0 -16px;padding:12px 16px calc(12px + var(--safe-bottom));background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-top:1px solid var(--line)}
 .editor-actions .button{flex:1}
 .preview{display:none}
+.preview-line{display:block}
+.term-list{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin:-8px 0 18px;font-size:13px;color:var(--ink-3)}
+.term-list ul{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}
+.term-list li{padding:3px 10px;border-radius:999px;background:var(--accent-soft);color:var(--accent-text);font-weight:600;overflow-wrap:anywhere}
+.term-list.is-over>span{color:var(--bad);font-weight:600}
+.price-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}
+.price-row .price-currency{grid-column:1/-1}
+
+/* Countries. Regions switch whole groups; the map switches single countries.
+   Each region has a tint, used only here, so the map shows the groups at a glance.
+   Selected tiles use the brand orange like every other choice in the app. */
+.region-uk{--region:var(--region-uk)}.region-west{--region:var(--region-west)}.region-east{--region:var(--region-east)}
+.countries{min-width:0;margin:20px 0 0;padding:0;border:0}
+.countries legend{padding:0;font-size:15px;font-weight:650}
+.countries-help{margin:2px 0 12px;font-size:13px;color:var(--ink-3)}
+.region-toggles{display:grid;gap:8px;margin-bottom:12px;align-content:start}
+.region-toggle{display:flex;align-items:center;gap:12px;min-height:52px;padding:8px 12px;border:1.5px solid var(--line-strong);border-radius:12px;background:var(--surface);color:var(--ink);text-align:left}
+.region-toggle:hover{border-color:var(--ink-3)}
+.region-toggle[aria-checked=true],.region-toggle[aria-checked=mixed]{border-color:var(--accent);background:var(--accent-soft)}
+.region-box{display:grid;place-items:center;flex-shrink:0;width:22px;height:22px;border:2px solid var(--line-strong);border-radius:7px;background:var(--surface);color:var(--on-accent)}
+[aria-checked=true]>.region-box,[aria-checked=mixed]>.region-box{border-color:var(--accent);background:var(--accent)}
+.region-text{min-width:0}
+.region-text strong{display:flex;align-items:center;gap:7px;font-size:15px;line-height:1.25}
+.region-swatch{width:10px;height:10px;flex-shrink:0;border-radius:3px;background:var(--region)}
+.region-text small{display:block;padding-left:17px;font-size:13px;color:var(--ink-3)}
+.country-map{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:5px;padding:12px;border-radius:16px;background-color:var(--surface-2);background-image:radial-gradient(circle,var(--line-strong) 1px,transparent 1.5px);background-size:12px 12px}
+.country-tile{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-width:0;min-height:50px;padding:6px 2px 8px;border:1.5px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink-3);box-shadow:inset 0 -4px 0 var(--region)}
+.country-tile:hover{border-color:var(--ink-3);color:var(--ink)}
+.country-tile .flag{width:22px;height:15px;filter:grayscale(1);opacity:.55;transition:filter .15s,opacity .15s}
+.country-tile:hover .flag{filter:none;opacity:.9}
+.country-code{font-size:13px;font-weight:650;line-height:1;letter-spacing:.02em}
+.country-tile[aria-checked=true]{border-color:var(--accent);background:var(--accent-soft);color:var(--ink)}
+.country-tile[aria-checked=true] .flag{filter:none;opacity:1}
+.country-check{position:absolute;top:-6px;right:-6px;display:grid;place-items:center;width:18px;height:18px;border:2px solid var(--surface-2);border-radius:50%;background:var(--accent);color:var(--on-accent)}
+.countries-summary{margin-top:10px;font-size:14px;color:var(--ink-2)}
+.countries-summary strong{color:var(--ink)}
+.ebay-sites{margin-top:20px}
+.ebay-sites span{gap:8px}
+.ebay-sites .flag{width:20px;height:14px}
 .phone{padding:14px 12px 18px;border-radius:24px;background:linear-gradient(160deg,#3a3a42,#141417);color:#fff}
 .phone-time{display:block;margin:2px 0 14px;font-size:36px;font-weight:600;letter-spacing:-.02em;line-height:1;text-align:center;color:rgb(255 255 255 / 92%)}
 .phone-notice{display:grid;grid-template-columns:34px minmax(0,1fr);gap:10px;padding:10px 12px;border-radius:16px;background:rgb(255 255 255 / 15%);backdrop-filter:blur(8px)}
@@ -470,14 +511,12 @@ body:has(.topbar) .toaster{top:calc(var(--safe-top) + 68px)}
 .panel-help{margin-bottom:16px;font-size:15px;color:var(--ink-2)}
 .panel-help a{color:var(--accent-text);font-weight:600;text-decoration:underline;text-underline-offset:3px}
 .panel-help a svg{vertical-align:-2px}
-.region-picker{min-width:0;margin:4px 0 0;padding:0;border:0}
-.region-picker legend{margin-bottom:10px;padding:0;font-size:15px;font-weight:600}
-.region-picker>div{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,160px),1fr));gap:8px}
-.region-picker label{display:flex;align-items:center;gap:10px;min-height:48px;padding:0 12px;border:1px solid var(--line-strong);border-radius:12px;font-size:15px;font-weight:500;cursor:pointer}
-.region-picker label:hover{border-color:var(--ink-3)}
-.region-picker label:has(input:checked){border-color:var(--accent);background:var(--accent-soft)}
-.region-picker input{width:18px;height:18px;margin:0}
-.region-picker span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.coverage{display:grid;gap:18px}
+.coverage-group h3{display:flex;align-items:baseline;gap:8px;margin-bottom:8px;font-size:15px;letter-spacing:0}
+.coverage-group h3 span{font-size:13px;font-weight:500;color:var(--ink-3)}
+.coverage ul{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}
+.coverage li{display:inline-flex;align-items:center;gap:8px;min-height:34px;padding:0 10px;border-radius:10px;background:var(--surface-2);font-size:14px}
+.coverage .flag{width:20px;height:14px}
 .credential-field{margin-bottom:6px}
 .credential-field .field{margin-bottom:4px}
 .destination-list{margin:0 0 16px;padding:0;list-style:none;border-top:1px solid var(--line)}
@@ -643,6 +682,11 @@ body:has(.topbar) .toaster{top:calc(var(--safe-top) + 68px)}
   .editor-actions{position:static;margin:8px 0 0;padding:0;border:0;background:none;backdrop-filter:none;-webkit-backdrop-filter:none;justify-content:flex-end}
   .editor-actions .button{flex:0 0 auto}
   .connection-tab{flex-direction:row;padding:12px;text-align:left}
+  .price-row{grid-template-columns:minmax(110px,.7fr) minmax(0,1fr) minmax(0,1fr)}
+  .price-row .price-currency{grid-column:auto}
+  .countries-body{display:grid;grid-template-columns:minmax(0,210px) minmax(0,400px);gap:16px;align-items:start}
+  .countries-body .region-toggles{margin:0}
+  .country-tile{min-height:54px}
   .device-card{grid-template-columns:48px minmax(0,1fr) auto;align-items:center}
   .device-actions{grid-column:auto;justify-content:flex-end}
   .toaster{left:auto;right:16px;align-items:flex-end;width:400px}

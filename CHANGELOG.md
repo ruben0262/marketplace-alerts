@@ -6,6 +6,20 @@ All notable changes to this project are documented here. This project follows [K
 
 ### Added
 
+- Several items in one search: separate them with commas (up to five). Each is searched
+  separately and a listing is reported once.
+- Vinted in 23 countries, grouped into the UK, Western Europe and Eastern Europe. Each search
+  picks its own countries in the editor: region switches select whole regions (with a mixed
+  state when partly chosen) and a tile map of Europe selects single countries. eBay sites are
+  chosen per search too.
+- A currency for each search's budget, converted for every country at the European Central
+  Bank's daily rate. Countries are asked in their own currency and every listing is checked in
+  the search's currency. Rates are cached in MongoDB and fall back to an approximate table.
+- Phone alerts name the country and show the price in the search's currency when it differs,
+  for example “€45 (≈ £39) on Vinted France”.
+- A redesigned landing page in the app's design language, with proper phone, tablet and
+  desktop layouts.
+
 - Phone and browser push notifications (Web Push with VAPID). Each device can turn them on,
   send itself a test, and turn them off in Settings. New finds arrive with price, marketplace,
   search and photo even when Scout is closed. Keys are generated once and stored encrypted, or
@@ -55,6 +69,14 @@ All notable changes to this project are documented here. This project follows [K
 - Fresh-clone configuration checks and generic public examples.
 
 ### Changed
+
+- eBay uses the server's own `EBAY_CLIENT_ID` / `EBAY_CLIENT_SECRET` for every user. The eBay
+  key fields, both proxy fields and the account-wide country pickers are gone from Connections;
+  the API rejects marketplace keys and proxies. Existing searches take their owner's countries
+  once, on startup.
+- Adding items or countries to a search fills the new results in quietly instead of alerting
+  for older listings.
+- Scan time limits and search leases grow with the number of items and countries.
 
 - Redesigned the web app for desktop, tablet and phone: Home replaces Overview, a bottom tab bar
   and alerts bell on phones, simpler cards and rows, flat Telegram destinations, a guided search

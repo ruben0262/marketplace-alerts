@@ -1,25 +1,30 @@
 import { z } from 'zod';
 import { publicBot } from './telegram-bots.js';
+import { countries, countryCodes, ebaySiteCodes, currencyCodes, searchTerms, defaultCurrency, MAX_TERMS } from '../shared/markets.js';
 
-export const regions = {
-  GB: { name: 'United Kingdom', domain: 'co.uk', currency: 'GBP' },
-  FR: { name: 'France', domain: 'fr', currency: 'EUR' },
-  DE: { name: 'Germany', domain: 'de', currency: 'EUR' },
-  HU: { name: 'Hungary', domain: 'hu', currency: 'HUF' },
-  NL: { name: 'Netherlands', domain: 'nl', currency: 'EUR' },
-  IT: { name: 'Italy', domain: 'it', currency: 'EUR' },
-  ES: { name: 'Spain', domain: 'es', currency: 'EUR' },
-  PL: { name: 'Poland', domain: 'pl', currency: 'PLN' },
-};
-export const secretNames = ['telegramBotToken', 'telegramChatId', 'ebayClientId', 'ebayClientSecret', 'ebayProxy', 'vintedProxy', 'deeplApiKey'];
-export const defaults = () => ({ pollInterval: 120, vintedRegions: ['GB'], ebayRegions: ['GB'], notifications: true, browserNotifications: true, theme: 'light', translation: false, userAgent: '', vintedPages: 2, vintedPerPage: 15, vintedProbe: 5, vintedDetails: false, ebayPages: 2, ebayPerPage: 50, ebayDetails: true });
+export const regions = countries;
+// eBay uses the server's own keys and neither marketplace needs a proxy, so the
+// only secrets an account holds are its Telegram chats and an optional DeepL key.
+export const secretNames = ['telegramBotToken', 'telegramChatId', 'deeplApiKey'];
+// vintedRegions, ebayRegions and currency remember the last search's choices,
+// so a new search starts where the previous one left off.
+export const defaults = () => ({ pollInterval: 120, vintedRegions: ['GB'], ebayRegions: ['GB'], currency: 'GBP', notifications: true, browserNotifications: true, theme: 'light', translation: false, userAgent: '', vintedPages: 2, vintedPerPage: 15, vintedProbe: 5, vintedDetails: false, ebayPages: 2, ebayPerPage: 50, ebayDetails: true });
 export const username = z.string().trim().toLowerCase().regex(/^[a-z0-9_]{3,32}$/, 'Use 3–32 letters, numbers, or underscores.');
 export const password = z.string().min(10, 'Use at least 10 characters.').max(128);
 export const email = z.string().trim().toLowerCase().max(254).email('Enter a valid email address.');
 const words = z.array(z.string().trim().min(1).max(80)).max(30).default([]);
 const price = z.number().min(0).max(1e7).nullable().default(null);
+const vintedRegions = z.array(z.enum(countryCodes)).min(1, 'Choose at least one Vinted country.').max(countryCodes.length).transform(a => [...new Set(a)]);
+const ebayRegions = z.array(z.enum(ebaySiteCodes)).min(1, 'Choose at least one eBay site.').max(ebaySiteCodes.length).transform(a => [...new Set(a)]);
+const currency = z.enum(currencyCodes);
+const query = z.string().trim().min(1).max(300)
+  .refine(value => searchTerms(value).length > 0, 'Enter what you’re looking for.')
+  .refine(value => searchTerms(value).length <= MAX_TERMS, `Search for up to ${MAX_TERMS} items at once.`)
+  .refine(value => searchTerms(value).every(term => term.length <= 80), 'Keep each item under 80 characters.')
+  .transform(value => searchTerms(value).join(', '));
 export const searchSchema = z.object({
-  name: z.string().trim().min(1).max(80), query: z.string().trim().min(1).max(160),
+  name: z.string().trim().min(1).max(80), query,
+  vintedRegions: vintedRegions.optional(), ebayRegions: ebayRegions.optional(), currency: currency.optional(),
   sources: z.array(z.enum(['vinted', 'ebay'])).min(1).max(2).transform(a => [...new Set(a)]).default(['vinted']),
   minPrice: price, maxPrice: price, maxAgeHours: z.number().int().min(1).max(8760).nullable().default(24),
   requiredBrands: words, excludedSizes: words, includeKeywords: words, excludeKeywords: words,
@@ -33,8 +38,7 @@ export const searchSchema = z.object({
 
 export const settingsSchema = z.object({
   pollInterval: z.number().int().min(60).max(3600),
-  vintedRegions: z.array(z.enum(Object.keys(regions))).min(1).max(8),
-  ebayRegions: z.array(z.enum(['GB', 'DE', 'FR', 'IT', 'ES', 'NL'])).min(1).max(6),
+  vintedRegions, ebayRegions, currency,
   notifications: z.boolean(), browserNotifications: z.boolean(), theme: z.enum(['light', 'dark']), translation: z.boolean(), userAgent: z.string().max(160),
   vintedPages: z.number().int().min(1).max(5), vintedPerPage: z.number().int().min(5).max(96),
   vintedProbe: z.number().int().min(0).max(96), vintedDetails: z.boolean(),
@@ -42,12 +46,20 @@ export const settingsSchema = z.object({
 }).strict().partial();
 
 const credential = z.string().trim().max(2048).nullable();
-const proxy = credential.refine(v => !v || /^(?:https?:\/\/)?[^\s]+:\d+\/?$/.test(v), 'Use host:port or http://user:password@host:port.');
 export const credentialsSchema = z.object({
   telegramBotToken: credential.refine(v => !v || /^\d+:[A-Za-z0-9_-]+$/.test(v), 'Enter a valid Telegram bot token.'),
   telegramChatId: credential.refine(v => !v || /^-?\d+$/.test(v), 'Enter a numeric chat ID.'),
-  ebayClientId: credential, ebayClientSecret: credential, ebayProxy: proxy, vintedProxy: proxy, deeplApiKey: credential,
+  deeplApiKey: credential,
 }).strict().partial();
+
+// Where a search looks and which currency its budget is in. Searches saved before
+// these were per search take the account's choices, as they did then.
+export function searchMarkets(search, settings = {}) {
+  const vinted = search.vintedRegions?.length ? search.vintedRegions : (settings.vintedRegions || ['GB']).filter(code => countries[code]);
+  const ebay = search.ebayRegions?.length ? search.ebayRegions : (settings.ebayRegions || ['GB']).filter(code => ebaySiteCodes.includes(code));
+  const vintedRegions = vinted.length ? vinted : ['GB'], ebayRegionsValue = ebay.length ? ebay : ['GB'];
+  return { vintedRegions, ebayRegions: ebayRegionsValue, currency: search.currency || defaultCurrency(vintedRegions, ebayRegionsValue, search.sources || ['vinted']) };
+}
 
 export function publicUser(user) {
   const bots = user.telegramBots || [];
@@ -59,7 +71,7 @@ export function publicUser(user) {
     telegramBots: bots.map(publicBot), recoveryTelegramBotId: user.recoveryTelegramBotId || null,
   };
 }
-export const publicSearch = ({ userId, lockToken, lockUntil, knownProductIds, ...search }) => ({ ...search, telegramBotIds: search.telegramBotIds || [], emailAlerts: !!search.emailAlerts, inAppNotifications: search.inAppNotifications !== false, _id: search._id.toString() });
+export const publicSearch = ({ userId, lockToken, lockUntil, knownProductIds, ...search }) => ({ ...search, ...searchMarkets(search), telegramBotIds: search.telegramBotIds || [], emailAlerts: !!search.emailAlerts, inAppNotifications: search.inAppNotifications !== false, _id: search._id.toString() });
 
 export const botSchema = z.object({
   name: z.string().trim().min(1).max(60),

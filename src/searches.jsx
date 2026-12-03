@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { Plus, ArrowLeft, Pencil, Trash2, RefreshCw, LockKeyhole, SlidersHorizontal, ChevronDown, Check, Banknote, Clock, Tag, Ban, Bell, Mail, ShoppingBag } from 'lucide-react';
+import { Plus, ArrowLeft, Pencil, Trash2, RefreshCw, LockKeyhole, SlidersHorizontal, ChevronDown, Check, Banknote, Clock, Tag, Ban, Bell, Mail, ShoppingBag, Globe } from 'lucide-react';
 import { api, useResource, useAction } from './api';
 import { useSession } from './session';
-import { BrandLogo, PageHeader, Loading, LoadError, EmptyState, Field, Submit, Switch, Status, ConfirmDialog, relative, sourceName } from './ui';
+import { BrandLogo, PageHeader, Loading, LoadError, EmptyState, Field, Submit, Switch, Status, ConfirmDialog, relative, sourceName, formatPrice } from './ui';
+import { CountryPicker, EbaySitePicker, CurrencySelect, ConversionNote, formatBudget, whereLabels, whereShort } from './markets';
+import { searchTerms, defaultCurrency, MAX_TERMS, countryCodes } from '../shared/markets.js';
 
 const ages = [[1, 'Last hour'], [6, '6 hours'], [24, '24 hours'], [72, '3 days'], [168, '7 days'], [null, 'Any time']];
 const ageLabel = hours => hours === null || hours === undefined ? 'Any age' : hours === 1 ? 'Last hour' : hours < 48 ? `Last ${hours} hours` : `Last ${Math.round(hours / 24)} days`;
-const budget = (min, max) => min === null && max === null ? null : min === null ? `Up to ${max}` : max === null ? `From ${min}` : `${min} to ${max}`;
 const destinationNames = (ids = [], bots = []) => bots.filter(bot => ids.includes(bot.id)).map(bot => bot.name);
 
 // One reading of a search's health, shared by Home and My searches.
@@ -28,7 +29,8 @@ function AlertRoutes({ search, bots }) {
 function SearchCard({ search, bots, busy, act, onDelete }) {
   const statuses = Object.entries(search.statuses || {});
   const facts = [
-    budget(search.minPrice, search.maxPrice) && [Banknote, budget(search.minPrice, search.maxPrice)],
+    [Globe, whereShort(search)],
+    formatBudget(search.minPrice, search.maxPrice, search.currency) && [Banknote, formatBudget(search.minPrice, search.maxPrice, search.currency)],
     [Clock, ageLabel(search.maxAgeHours)],
     search.requiredBrands.length > 0 && [Tag, search.requiredBrands.join(', ')],
     search.excludedSizes.length > 0 && [Ban, `Not ${search.excludedSizes.join(', ')}`],
@@ -67,30 +69,32 @@ export function Searches() {
   return <>
     <PageHeader title="My searches" description="Scout checks each active search for new listings.">{data?.searches.length > 0 && <Link className="button primary hide-mobile" to="/app/searches/new"><Plus size={18} /> New search</Link>}</PageHeader>
     {error && !data ? <LoadError message={error} retry={refresh} /> : data?.searches.length ? <div className="search-grid">{data.searches.map(search => <SearchCard key={search._id} search={search} bots={user.telegramBots || []} busy={action.busy} act={act} onDelete={() => setDeleting(search)} />)}</div>
-      : <EmptyState title="What’s on your wish list?" text="Tell Scout what you’re looking for. It checks Vinted for you and lets you know when something new appears." action="Create your first search" to="/app/searches/new" />}
+      : <EmptyState title="What’s on your wish list?" text="Tell Scout what you’re looking for. It checks Vinted across Europe for you and lets you know when something new appears." action="Create your first search" to="/app/searches/new" />}
     {deleting && <ConfirmDialog title={`Delete “${deleting.name}”?`} text="Scout stops checking this search. Finds it already collected stay in your feed." confirm="Delete search" cancel="Keep search" busy={action.busy} onClose={() => setDeleting(null)} onConfirm={() => act(`/searches/${deleting._id}`, 'DELETE', undefined, 'Search deleted.')} />}
   </>;
 }
 
-const blank = { name: '', query: '', sources: ['vinted'], minPrice: null, maxPrice: null, maxAgeHours: 24, requiredBrands: [], excludedSizes: [], includeKeywords: [], excludeKeywords: [], includeAnyGroups: [], ebayCategoryIds: [], vintedCatalogIds: [], active: true, notifyExisting: false, telegramBotIds: [], inAppNotifications: true, emailAlerts: false };
+const blank = { name: '', query: '', sources: ['vinted'], vintedRegions: ['GB'], ebayRegions: ['GB'], currency: 'GBP', minPrice: null, maxPrice: null, maxAgeHours: 24, requiredBrands: [], excludedSizes: [], includeKeywords: [], excludeKeywords: [], includeAnyGroups: [], ebayCategoryIds: [], vintedCatalogIds: [], active: true, notifyExisting: false, telegramBotIds: [], inAppNotifications: true, emailAlerts: false };
 const listFields = [['requiredBrands', 'Only these brands', 'Adidas, Nike', 'Leave empty for any brand.'], ['excludedSizes', 'Skip these sizes', 'XS, S', 'Sizes you don’t want, separated by commas.'], ['includeKeywords', 'Must include these words', 'vintage, jacket', 'Every word or phrase must appear.'], ['excludeKeywords', 'Skip these words', 'kids, replica, damaged', 'Hide listings with any of these.']];
 const split = value => value.split(',').map(v => v.trim()).filter(Boolean);
 const capitalize = value => value.charAt(0).toUpperCase() + value.slice(1);
 
 function NotificationPreview({ form, user }) {
-  const name = form.name.trim() || capitalize(form.query.trim()) || 'your search';
-  const title = capitalize(form.query.trim()) || 'A new listing';
-  const sources = form.sources.map(sourceName);
+  const terms = searchTerms(form.query);
+  const name = form.name.trim() || capitalize(terms.join(', ')) || 'your search';
+  const title = capitalize(terms[0] || '') || 'A new listing';
+  const sources = form.sources.map(sourceName), where = whereLabels(form);
   const channels = [form.inAppNotifications && 'Scout app', form.emailAlerts && 'Email', ...destinationNames(form.telegramBotIds, user.telegramBots)].filter(Boolean);
   return <aside className="preview" aria-label="Search summary">
     <div className="phone" aria-hidden="true">
       <span className="phone-time">9:41</span>
-      <div className="phone-notice"><img src="/icons/icon-192.png" alt="" width="34" height="34" /><div><span className="phone-app">Scout<small>now</small></span><strong>{title}</strong><span>{form.maxPrice !== null ? `Under ${form.maxPrice}` : 'New'} on {sources[0] || 'Vinted'} for {name}</span></div></div>
+      <div className="phone-notice"><img src="/icons/icon-192.png" alt="" width="34" height="34" /><div><span className="phone-app">Scout<small>now</small></span><strong>{title}</strong><span>{form.maxPrice !== null ? `Under ${formatPrice(form.maxPrice, form.currency)}` : 'New'} on {sources[0] || 'Vinted'} for {name}</span></div></div>
     </div>
     <p className="preview-caption">How a new find reaches you</p>
     <dl className="preview-facts">
-      <div><dt>Looking on</dt><dd>{sources.join(' and ') || 'Choose a marketplace'}</dd></div>
-      <div><dt>Budget</dt><dd>{budget(form.minPrice, form.maxPrice) || 'Any price'}</dd></div>
+      {terms.length > 1 && <div><dt>Items</dt><dd>{terms.length} searched separately</dd></div>}
+      <div><dt>Where</dt><dd>{where.length ? where.map(line => <span className="preview-line" key={line}>{line}</span>) : 'Choose a marketplace'}</dd></div>
+      <div><dt>Budget</dt><dd>{formatBudget(form.minPrice, form.maxPrice, form.currency) || 'Any price'}</dd></div>
       <div><dt>Listed</dt><dd>{ageLabel(form.maxAgeHours)}</dd></div>
       <div><dt>Checks</dt><dd>Every {Math.round(user.settings.pollInterval / 60)} min</dd></div>
       <div><dt>Alerts to</dt><dd>{channels.join(', ') || 'Finds only'}</dd></div>
@@ -101,7 +105,15 @@ function NotificationPreview({ form, user }) {
 
 export function SearchEditor() {
   const { id } = useParams(), [params] = useSearchParams(), { user } = useSession(), navigate = useNavigate(), action = useAction();
-  const [form, setForm] = useState(() => id ? blank : { ...blank, query: params.get('query')?.slice(0, 160) || '', maxPrice: Number(params.get('max')) > 0 ? Number(params.get('max')) : null });
+  // New searches start from the countries and currency used last time.
+  const [start] = useState(() => {
+    const { vintedRegions, ebayRegions, currency } = user.settings;
+    return { ...blank, ...(vintedRegions?.length && { vintedRegions }), ...(ebayRegions?.length && { ebayRegions }), ...(currency && { currency }) };
+  });
+  const [form, setForm] = useState(() => id ? start : { ...start, query: params.get('query')?.slice(0, 300) || '', maxPrice: Number(params.get('max')) > 0 ? Number(params.get('max')) : null });
+  // The currency follows the countries until someone picks one.
+  const [currencyChosen, setCurrencyChosen] = useState(false);
+  const { data: exchange } = useResource('/rates');
   const [loading, setLoading] = useState(!!id), [loadError, setLoadError] = useState('');
   const [lists, setLists] = useState(Object.fromEntries([...listFields.map(f => f[0]), 'ebayCategoryIds', 'vintedCatalogIds', 'includeAnyGroups'].map(k => [k, ''])));
   useEffect(() => {
@@ -110,18 +122,25 @@ export function SearchEditor() {
       const search = searches.find(s => s._id === id);
       if (!search) throw new Error('This search could not be found.');
       if (!alive) return;
-      setForm(Object.fromEntries(Object.keys(blank).map(k => [k, search[k] ?? blank[k]])));
+      setForm(Object.fromEntries(Object.keys(blank).map(k => [k, search[k] ?? start[k]])));
+      setCurrencyChosen(search.currency !== defaultCurrency(search.vintedRegions, search.ebayRegions, search.sources));
       setLists(Object.fromEntries(Object.keys(lists).map(k => [k, k === 'includeAnyGroups' ? search[k].map(g => g.join(', ')).join('\n') : search[k].join(', ')])));
     }).catch(e => { if (alive) setLoadError(e.message); }).finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
   }, [id]);
-  const set = (key, value) => setForm(f => ({ ...f, [key]: value }));
-  const ebayAvailable = user.configured.ebayClientId && user.configured.ebayClientSecret;
+  const set = (key, value) => setForm(f => {
+    const next = { ...f, [key]: value };
+    if (!currencyChosen && ['sources', 'vintedRegions', 'ebayRegions'].includes(key)) next.currency = defaultCurrency(next.vintedRegions, next.ebayRegions, next.sources);
+    return next;
+  });
+  const ebayAvailable = !!user.ebayAvailable;
+  const terms = searchTerms(form.query);
   const bots = user.telegramBots || [];
   const toggle = source => set('sources', form.sources.includes(source) ? form.sources.filter(s => s !== source) : [...form.sources, source]);
   const submit = e => { e.preventDefault(); action.run(async notify => {
     if (!form.sources.length) throw new Error('Choose at least one marketplace.');
-    const payload = { ...form, name: form.name.trim() || capitalize(form.query.trim()).slice(0, 80), ...Object.fromEntries(Object.entries(lists).map(([k, v]) => [k, k === 'includeAnyGroups' ? v.split('\n').filter(s => s.trim()).map(split) : split(v)])) };
+    if (terms.length > MAX_TERMS) throw new Error(`Search for up to ${MAX_TERMS} items at once. Split the rest into another search.`);
+    const payload = { ...form, name: form.name.trim() || capitalize(terms.join(', ')).slice(0, 80), ...Object.fromEntries(Object.entries(lists).map(([k, v]) => [k, k === 'includeAnyGroups' ? v.split('\n').filter(s => s.trim()).map(split) : split(v)])) };
     await api(id ? `/searches/${id}` : '/searches', { method: id ? 'PUT' : 'POST', body: payload });
     notify(id ? 'Search saved.' : 'Search created. Scout is checking it now.');
     navigate('/app/searches');
@@ -135,26 +154,29 @@ export function SearchEditor() {
       <div className="editor-main">
         <section className="form-card" aria-labelledby="what-title">
           <h2 id="what-title">What are you looking for?</h2>
-          <Field className="field-lg" label="Search for" value={form.query} onChange={e => set('query', e.target.value)} required maxLength={160} placeholder="e.g. vintage adidas jacket" hint="Scout looks for these words in new listings." autoFocus={!id && !form.query} />
-          <Field label="Search name" value={form.name} onChange={e => set('name', e.target.value)} maxLength={80} placeholder={capitalize(form.query.trim()) || 'My jacket hunt'} hint="Shown in your alerts. Leave empty to use your search words." />
+          <Field className="field-lg" label="Search for" value={form.query} onChange={e => set('query', e.target.value)} required maxLength={300} placeholder="e.g. vintage adidas jacket, track top" hint={`Separate items with commas to look for up to ${MAX_TERMS} at once.`} autoFocus={!id && !form.query} />
+          {terms.length > 1 && <div className={`term-list ${terms.length > MAX_TERMS ? 'is-over' : ''}`} aria-live="polite"><span>{terms.length > MAX_TERMS ? `${terms.length} items. The limit is ${MAX_TERMS}.` : `${terms.length} items, searched separately:`}</span><ul>{terms.map(term => <li key={term.toLowerCase()}>{term}</li>)}</ul></div>}
+          <Field label="Search name" value={form.name} onChange={e => set('name', e.target.value)} maxLength={80} placeholder={capitalize(terms.join(', ')) || 'My jacket hunt'} hint="Shown in your alerts. Leave empty to use your search words." />
         </section>
 
         <section className="form-card" aria-labelledby="where-title">
           <h2 id="where-title">Where should Scout look?</h2>
           <div className="market-picker">
-            <button type="button" aria-pressed={form.sources.includes('vinted')} onClick={() => toggle('vinted')}><BrandLogo source="vinted" /><span><strong>Vinted</strong><small>Ready to search</small></span><span className="check-mark" aria-hidden="true"><Check size={14} /></span></button>
-            <button type="button" aria-pressed={form.sources.includes('ebay')} disabled={!ebayAvailable} onClick={() => toggle('ebay')}><BrandLogo source="ebay" /><span><strong>eBay</strong><small>{ebayAvailable ? 'Your keys are set up' : 'Add your keys first'}</small></span>{ebayAvailable ? <span className="check-mark" aria-hidden="true"><Check size={14} /></span> : <LockKeyhole size={18} aria-hidden="true" />}</button>
+            <button type="button" aria-pressed={form.sources.includes('vinted')} onClick={() => toggle('vinted')}><BrandLogo source="vinted" /><span><strong>Vinted</strong><small>{countryCodes.length} countries across Europe</small></span><span className="check-mark" aria-hidden="true"><Check size={14} /></span></button>
+            <button type="button" aria-pressed={form.sources.includes('ebay')} disabled={!ebayAvailable} onClick={() => toggle('ebay')}><BrandLogo source="ebay" /><span><strong>eBay</strong><small>{ebayAvailable ? 'UK and 5 European sites' : 'Not available on this server yet'}</small></span>{ebayAvailable ? <span className="check-mark" aria-hidden="true"><Check size={14} /></span> : <LockKeyhole size={18} aria-hidden="true" />}</button>
           </div>
-          {!ebayAvailable && <Link className="text-link small" to="/app/connections?tab=ebay">Set up eBay in Connections</Link>}
+          {form.sources.includes('vinted') && <CountryPicker value={form.vintedRegions} onChange={value => set('vintedRegions', value)} />}
+          {form.sources.includes('ebay') && <EbaySitePicker value={form.ebayRegions} onChange={value => set('ebayRegions', value)} />}
         </section>
 
         <section className="form-card" aria-labelledby="price-title">
           <h2 id="price-title">Price and age</h2>
-          <div className="field-row">
+          <div className="price-row">
+            <Field className="price-currency" label="Currency"><CurrencySelect value={form.currency} onChange={value => { setCurrencyChosen(true); set('currency', value); }} /></Field>
             <Field label="Minimum price" type="number" inputMode="decimal" min="0" max="10000000" step="0.01" value={form.minPrice ?? ''} onChange={e => set('minPrice', e.target.value === '' ? null : Number(e.target.value))} placeholder="No minimum" />
             <Field label="Maximum price" type="number" inputMode="decimal" min="0" max="10000000" step="0.01" value={form.maxPrice ?? ''} onChange={e => set('maxPrice', e.target.value === '' ? null : Number(e.target.value))} placeholder="No maximum" />
           </div>
-          <p className="field-note">Prices are in each country’s own currency.</p>
+          <ConversionNote form={form} rates={exchange?.rates} />
           <fieldset className="choice-chips"><legend>Listed within</legend><div>{ages.map(([hours, label]) => <label key={label}><input type="radio" name="age" checked={form.maxAgeHours === hours} onChange={() => set('maxAgeHours', hours)} /><span>{label}</span></label>)}
             {form.maxAgeHours && !ages.some(([hours]) => hours === form.maxAgeHours) && <label><input type="radio" name="age" checked readOnly /><span>{ageLabel(form.maxAgeHours)}</span></label>}</div></fieldset>
           <details className="disclosure">

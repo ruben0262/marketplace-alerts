@@ -1,4 +1,5 @@
 import { MongoClient } from 'mongodb';
+import { searchMarkets } from './schema.js';
 
 export function databaseUri(env = process.env) {
   if (!env.MONGODB_URI) throw new Error('Set MONGODB_URI in .env.');
@@ -41,9 +42,24 @@ export async function connectDatabase(uri = databaseUri(), name = process.env.MO
       db.collection('pushSubscriptions').createIndex({ userId: 1 }),
     ]);
     logger?.info('mongodb.indexes_ready', { database: name });
+    await migrateSearchMarkets(db);
     return { db, client };
   } catch (error) {
     logger?.error('mongodb.connection_failed', { database: name, errorName: error.name, durationMs: Date.now() - started });
     await client.close(); throw error;
   }
+}
+
+// Countries and currency used to be account settings; each search now keeps its own.
+// Searches saved before that take the account's choices, so they search exactly as before.
+export async function migrateSearchMarkets(db) {
+  const searches = db.collection('searches'), users = db.collection('users');
+  const pending = await searches.find({ vintedRegions: { $exists: false } }, { projection: { userId: 1, sources: 1, query: 1 } }).toArray();
+  if (!pending.length) return 0;
+  const owners = new Map((await users.find({ _id: { $in: [...new Set(pending.map(search => search.userId.toString()))].map(id => pending.find(search => search.userId.toString() === id).userId) } }, { projection: { settings: 1 } }).toArray()).map(user => [user._id.toString(), user.settings || {}]));
+  await searches.bulkWrite(pending.map(search => ({ updateOne: {
+    filter: { _id: search._id, vintedRegions: { $exists: false } },
+    update: { $set: searchMarkets(search, owners.get(search.userId.toString())) },
+  } })), { ordered: false });
+  return pending.length;
 }

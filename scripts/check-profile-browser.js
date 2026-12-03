@@ -71,6 +71,11 @@ try {
         const search = searches[0];
         await page.getByRole('link', { name: `Edit ${search.name}`, exact: true }).first().click();
         await expect(page.getByLabel('Search for', { exact: true })).toHaveValue(search.query);
+        if (search.sources.includes('vinted')) {
+          const map = page.getByRole('group', { name: 'Map of Vinted countries' });
+          for (const code of search.vintedRegions) await expect(map.getByRole('checkbox', { checked: true }).filter({ hasText: code })).toHaveCount(1);
+        }
+        await expect(page.getByLabel('Currency', { exact: true })).toHaveValue(search.currency);
         await page.getByText('More precise filters', { exact: true }).click();
         await expect(page.getByLabel('Only these brands', { exact: true })).toHaveValue(search.requiredBrands.join(', '));
         const occurrences = new Map();
@@ -83,10 +88,11 @@ try {
       stage = 'private Connections';
       await page.goto(`${origin}/app/connections`);
       await expect(page.getByRole('tab', { name: 'Vinted', exact: true })).toHaveAttribute('aria-selected', 'true');
-      await expect(page.getByLabel('Vinted proxy (optional)', { exact: true })).toHaveValue('');
+      await expect(page.locator('#vinted').getByRole('heading', { name: /^Western Europe/ })).toBeVisible();
       await page.getByRole('tab', { name: 'eBay', exact: true }).click();
-      await expect(page.getByLabel('Production Cert ID (Client secret)', { exact: true })).toHaveValue('');
-      if (user.configured.ebayClientSecret) await expect(page.getByLabel('Production Cert ID (Client secret)', { exact: true })).toHaveAttribute('placeholder', 'Saved securely · enter to replace');
+      // eBay runs on the server's keys: there is nothing to enter, only a test.
+      await expect(page.locator('#ebay').getByRole('button', { name: 'Test connection', exact: true })).toBeEnabled({ enabled: !!user.ebayAvailable });
+      await expect(page.getByLabel(/Client|proxy/i)).toHaveCount(0);
       await page.getByRole('tab', { name: 'Telegram', exact: true }).click();
       await expect(page.getByRole('heading', { name: 'Telegram destinations', exact: true })).toBeVisible();
       for (const bot of user.telegramBots) await expect(page.getByRole('article', { name: bot.name, exact: true }).first()).toBeVisible();

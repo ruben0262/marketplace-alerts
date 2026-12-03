@@ -34,8 +34,8 @@ if ([...flags].some(flag => !['--browser-only', '--send-tests', '--scan-and-queu
     const user = me.body.user;
     console.log(JSON.stringify({ check: 'profile', ok: true, telegramDestinations: user.telegramBots.length, emailDeliveryConfigured: !!sendEmail, emailVerified: !!user.emailVerified }));
     for (const source of ['vinted', 'ebay']) {
-      if (source === 'ebay' && !(user.configured.ebayClientId && user.configured.ebayClientSecret)) {
-        console.log(JSON.stringify({ source, skipped: 'Credentials not configured' })); continue;
+      if (source === 'ebay' && !user.ebayAvailable) {
+        console.log(JSON.stringify({ source, skipped: 'EBAY_CLIENT_ID and EBAY_CLIENT_SECRET are not set on this server' })); continue;
       }
       stage = `${source} connection`;
       const result = await send('post', `/api/connections/${source}/test`);

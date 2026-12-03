@@ -1,5 +1,6 @@
 import webpush from 'web-push';
 import { z } from 'zod';
+import { countries, countryCodes, ebaySites, convert } from '../shared/markets.js';
 
 // Web Push: phone and desktop notifications that arrive while Scout is closed.
 // Endpoints are limited to the browser vendors' push services, so a stored
@@ -35,15 +36,29 @@ export async function pushKeys(db, vault) {
   return { publicKey: stored.publicKey, privateKey: vault.open(stored.privateKey) };
 }
 
-const sources = { vinted: 'Vinted', ebay: 'eBay' };
-export function pushPayload(notification, match) {
+// "Vinted France" or "eBay UK", from the site a match was found on.
+export function marketplaceName(source, marketplace = '') {
+  if (source === 'ebay') return ebaySites[String(marketplace).replace(/^EBAY_/, '')]?.name || 'eBay';
+  if (source !== 'vinted') return 'Scout';
+  const code = countryCodes.find(item => String(marketplace).endsWith(`vinted.${countries[item].domain}`));
+  return code ? `Vinted ${code === 'GB' ? 'UK' : countries[code].name}` : 'Vinted';
+}
+
+const money = (amount, currency) => {
+  try { return new Intl.NumberFormat('en-GB', { style: 'currency', currency: currency || 'GBP', maximumFractionDigits: amount % 1 ? 2 : 0 }).format(amount); }
+  catch { return `${amount} ${currency || ''}`.trim(); }
+};
+
+// The listing's own price, plus roughly what it is in the search's currency when they differ.
+export function pushPayload(notification, match, rates = null) {
   const amount = Number(match?.price);
   let price = null;
   if (match?.price !== null && match?.price !== undefined && match?.price !== '' && Number.isFinite(amount)) {
-    try { price = new Intl.NumberFormat('en-GB', { style: 'currency', currency: match.currency || 'GBP', maximumFractionDigits: amount % 1 ? 2 : 0 }).format(amount); }
-    catch { price = `${amount} ${match.currency || ''}`.trim(); }
+    price = money(amount, match.currency);
+    const target = notification.currency;
+    if (target && match.currency && target !== match.currency && rates?.[target] && rates?.[match.currency]) price += ` (≈ ${money(Math.round(convert(amount, match.currency, target, rates)), target)})`;
   }
-  const where = sources[notification.source] || 'Scout';
+  const where = marketplaceName(notification.source, match?.marketplace);
   return {
     title: notification.title,
     body: [price && `${price} on ${where}`, !price && `New on ${where}`, notification.searchName && `for ${notification.searchName}`].filter(Boolean).join(' '),

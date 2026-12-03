@@ -6,6 +6,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY index.html vite.config.js ./
+COPY shared ./shared
 COPY src ./src
 COPY public ./public
 RUN npm run build
@@ -25,6 +26,7 @@ COPY listing_monitor ./listing_monitor
 RUN touch README.md && /opt/venv/bin/pip install --no-cache-dir .
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
+COPY shared ./shared
 COPY server ./server
 COPY scripts/import-profile.js scripts/check-deployment.js ./scripts/
 COPY config.example.yaml ./config.example.yaml

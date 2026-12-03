@@ -113,8 +113,10 @@ test('landing page has a working primary action and stays within the viewport', 
   await expect(page.getByRole('main')).toBeFocused();
   await expect(page.getByRole('link', { name: 'Start your first search' })).toBeVisible();
   await fitsViewport(page);
-  await page.getByText('Do I need a Vinted account?', { exact: true }).click();
-  await expect(page.getByText('No. Scout searches public Vinted listings.', { exact: false })).toBeVisible();
+  await page.getByText('Do I need a Vinted or eBay account?', { exact: true }).click();
+  await expect(page.getByText('No. Scout searches public listings on Vinted and eBay for you.', { exact: false })).toBeVisible();
+  await page.getByText('Which countries does Scout search?', { exact: true }).click();
+  await expect(page.getByText(/^Vinted in 23 countries\..*Eastern Europe: Poland, .* and Greece\. eBay in the United Kingdom, Germany, France, Italy, Spain and the Netherlands\./)).toBeVisible();
   await page.getByRole('heading', { name: 'Posted. Matched. In your pocket.' }).scrollIntoViewIfNeeded();
   await expect(page.getByRole('heading', { name: 'Posted. Matched. In your pocket.' })).toBeVisible();
   await page.evaluate(() => window.scrollTo(0, 0));
@@ -157,12 +159,12 @@ test('a new user builds, edits, pauses, resumes and deletes a search, connects T
   await page.getByRole('link', { name: 'New search', exact: true }).click();
   await page.getByLabel('Search for', { exact: true }).fill('vintage adidas jacket');
   await page.getByLabel('Search name', { exact: true }).fill('Weekend jacket');
-  await expect(page.getByRole('button', { name: /^eBay\s*Add your keys first/ })).toBeDisabled();
+  await expect(page.getByRole('button', { name: /^eBay\s*UK and 5 European sites/ })).toBeEnabled();
   await page.getByLabel('Maximum price', { exact: true }).fill('40');
   await page.getByText('More precise filters', { exact: true }).click();
   await page.getByLabel('Only these brands', { exact: true }).fill('Adidas');
   await page.getByLabel('Skip these sizes', { exact: true }).fill('XS, S');
-  if (onDesktop()) await expect(summary(page)).toContainText('Up to 40');
+  if (onDesktop()) await expect(summary(page)).toContainText('Up to £40');
   await page.getByRole('button', { name: 'Start scouting' }).click();
   await expect(toast(page, 'Search created. Scout is checking it now.')).toBeVisible();
   const card = page.getByRole('article', { name: 'Weekend jacket', exact: true });
@@ -245,38 +247,94 @@ test('recovery and password change work through the pages and old passwords stop
   await expect(home(page, username)).toBeVisible();
 });
 
-test('eBay keys unlock the marketplace and a saved proxy can be removed without deleting the keys', async ({ page }, testInfo) => {
+test('eBay works with the server’s keys, with nothing to set up and no proxy fields', async ({ page }, testInfo) => {
   await register(page, testInfo);
   await connections(page, 'eBay');
   const ebay = page.locator('#ebay');
-  await expect(ebay.getByText('Not set up', { exact: true })).toBeVisible();
-  await expect(ebay.getByRole('button', { name: 'Save changes', exact: true })).toBeDisabled();
-  await page.getByLabel('Production App ID (Client ID)', { exact: true }).fill('browser-ebay-app');
-  await page.getByLabel('Production Cert ID (Client secret)', { exact: true }).fill('browser-ebay-secret');
-  await ebay.getByText('Advanced settings', { exact: true }).click();
-  await page.getByLabel('eBay proxy (optional)', { exact: true }).fill('http://user:pass@proxy.example:8080');
-  await ebay.getByRole('button', { name: 'Save changes', exact: true }).click();
-  await expect(toast(page, 'Saved. Test the connection to check it works.')).toBeVisible();
-  await expect(page.getByLabel('Production Cert ID (Client secret)', { exact: true })).toHaveValue('');
-  await expect(page.getByLabel('Production Cert ID (Client secret)', { exact: true })).toHaveAttribute('placeholder', 'Saved securely · enter to replace');
-  await page.getByRole('button', { name: 'Clear eBay proxy (optional)', exact: true }).click();
-  await ebay.getByRole('button', { name: 'Save changes', exact: true }).click();
-  await expect(page.getByLabel('eBay proxy (optional)', { exact: true })).toHaveAttribute('placeholder', 'Not configured');
+  await expect(ebay.getByText('Not tested yet', { exact: true })).toBeVisible();
+  await expect(page.getByLabel(/Client|proxy/i)).toHaveCount(0);
   await ebay.getByRole('button', { name: 'Test connection', exact: true }).click();
   await expect(ebay.getByText('Connected', { exact: true })).toBeVisible();
   await expect(page.getByRole('tab', { name: 'eBay', exact: true })).toContainText('Connected');
+  await connections(page, 'Vinted');
+  await expect(page.locator('#vinted').getByRole('heading', { name: /^Eastern Europe/ })).toBeVisible();
+  await expect(page.locator('#vinted')).toContainText('Croatia');
+  await expect(page.getByLabel(/proxy/i)).toHaveCount(0);
   await go(page, 'Settings');
   await page.getByLabel('Check for new listings', { exact: true }).selectOption('300');
   await page.getByRole('button', { name: 'Save preferences', exact: true }).click();
   await expect(toast(page, 'Preferences saved.')).toBeVisible();
   await page.reload();
   await expect(page.getByLabel('Check for new listings', { exact: true })).toHaveValue('300');
+});
+
+test('a search looks for several items in chosen regions and countries, with its budget in one currency', async ({ page }, testInfo) => {
+  test.setTimeout(60000);
+  const errors = []; page.on('pageerror', e => errors.push(e.message));
+  await register(page, testInfo);
   await page.goto('/app/searches/new');
-  const chooseEbay = page.getByRole('button', { name: /^eBay\s*Your keys are set up/ });
-  await expect(chooseEbay).toBeEnabled();
+  await page.getByLabel('Search for', { exact: true }).fill('leather jacket, bomber jacket, Leather Jacket');
+  await expect(page.getByText('2 items, searched separately:', { exact: true })).toBeVisible();
+
+  const countries = page.getByRole('group', { name: 'Vinted countries', exact: true });
+  const region = name => countries.getByRole('checkbox', { name: new RegExp(`^${name}\\s*\\d+ of`) });
+  const country = name => countries.getByRole('checkbox', { name, exact: true });
+  // A new account starts in the UK; the last country can't be removed.
+  await expect(country('United Kingdom')).toHaveAttribute('aria-checked', 'true');
+  await expect(region('United Kingdom')).toHaveAttribute('aria-checked', 'true');
+  await country('United Kingdom').click();
+  await expect(toast(page, 'Keep at least one country selected.')).toBeVisible();
+  await expect(country('United Kingdom')).toHaveAttribute('aria-checked', 'true');
+  // A region picks all of its countries; removing one leaves it partly chosen.
+  await region('Western Europe').click();
+  await expect(region('Western Europe')).toHaveAttribute('aria-checked', 'true');
+  await expect(country('Portugal')).toHaveAttribute('aria-checked', 'true');
+  await expect(countries).toContainText('14 of 23');
+  await country('France').click();
+  await expect(region('Western Europe')).toHaveAttribute('aria-checked', 'mixed');
+  await expect(country('France')).toHaveAttribute('aria-checked', 'false');
+  // Without the UK the budget follows the euro, until a currency is picked.
+  await expect(page.getByLabel('Currency', { exact: true })).toHaveValue('GBP');
+  await country('United Kingdom').click();
+  await expect(page.getByLabel('Currency', { exact: true })).toHaveValue('EUR');
+  await page.getByLabel('Maximum price', { exact: true }).fill('50');
+  await expect(page.getByText(/^Converted at today’s rate: €50 ≈/)).toBeVisible();
+  await page.getByLabel('Currency', { exact: true }).selectOption('GBP');
+  await region('Eastern Europe').click();
+  await expect(region('Eastern Europe')).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByLabel('Currency', { exact: true })).toHaveValue('GBP');
+  await expect(page.getByText(/^Converted at today’s rate: £50 ≈ €/)).toBeVisible();
+
+  const chooseEbay = page.getByRole('button', { name: /^eBay\s*UK and 5 European sites/ });
   await chooseEbay.click();
   await expect(chooseEbay).toHaveAttribute('aria-pressed', 'true');
-  if (onDesktop()) await expect(summary(page)).toContainText('Vinted and eBay');
+  const sites = page.getByRole('group', { name: 'eBay sites' });
+  await expect(sites.getByRole('checkbox', { name: 'UK', exact: true })).toBeChecked();
+  await sites.getByText('Germany', { exact: true }).click();
+  await expect(sites.getByRole('checkbox', { name: 'Germany', exact: true })).toBeChecked();
+  if (onDesktop()) {
+    await expect(summary(page)).toContainText('Up to £50');
+    await expect(summary(page)).toContainText('Vinted in Eastern Europe and 12 more countries');
+    await expect(summary(page)).toContainText('2 eBay sites');
+  }
+  await page.getByRole('button', { name: 'Start scouting', exact: true }).click();
+  const card = page.getByRole('article', { name: 'Leather jacket, bomber jacket', exact: true });
+  await expect(card).toContainText('leather jacket, bomber jacket');
+  await expect(card).toContainText('Eastern Europe and 12 more countries · 2 eBay sites');
+  await expect(card).toContainText('Up to £50');
+
+  await page.getByRole('link', { name: 'Edit Leather jacket, bomber jacket' }).click();
+  await expect(country('France')).toHaveAttribute('aria-checked', 'false');
+  await expect(region('Eastern Europe')).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByLabel('Currency', { exact: true })).toHaveValue('GBP');
+  // The next search starts from the same countries and currency.
+  await page.goto('/app/searches/new');
+  await expect(region('Eastern Europe')).toHaveAttribute('aria-checked', 'true');
+  await expect(country('United Kingdom')).toHaveAttribute('aria-checked', 'false');
+  await expect(page.getByLabel('Currency', { exact: true })).toHaveValue('GBP');
+  await fitsViewport(page);
+  await page.screenshot({ path: `test-results/editor-countries-${testInfo.project.name}.png`, fullPage: true, animations: 'disabled' });
+  expect(errors).toEqual([]);
 });
 
 test('a user routes a search to multiple private destinations, changes the selection, and safely removes a bot', async ({ page }, testInfo) => {
