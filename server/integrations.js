@@ -1,11 +1,17 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { countries, ebaySites, searchTerms } from '../shared/markets.js';
+import { countries, ebaySites, facebookPlaces, marketplaceName, searchTerms } from '../shared/markets.js';
 import { searchMarkets } from './schema.js';
 
 export function decryptSecrets(user, vault) {
   return Object.fromEntries(Object.entries(user.secrets || {}).map(([k, v]) => [k, vault.open(v)]));
 }
+
+// Facebook searches around each place; the coordinates let the scanner check it did.
+const facebookSite = id => {
+  const place = facebookPlaces[id];
+  return { place: id, link: place.link || id, name: place.name, country: place.country, latitude: place.lat, longitude: place.lng, currency: countries[place.country].currency };
+};
 
 // What one scan covers: each search term on each chosen site, with the budget's currency.
 // Roughly 15 seconds per term and site at worst (probe, pages, request spacing).
@@ -13,6 +19,7 @@ export function scanPlan(source, search, settings = {}) {
   const markets = searchMarkets(search, settings);
   const sites = source === 'vinted'
     ? markets.vintedRegions.map(country => ({ country, domain: countries[country].domain, currency: countries[country].currency }))
+    : source === 'facebook' ? markets.facebookLocations.map(facebookSite)
     : markets.ebayRegions.map(country => ({ country, currency: ebaySites[country].currency }));
   const terms = searchTerms(search.query);
   return { sites, terms, currency: markets.currency, timeoutMs: Math.min(900000, Math.max(120000, 60000 + 15000 * terms.length * sites.length)) };
@@ -65,8 +72,8 @@ export async function telegram(secrets, method, payload) {
 
 export async function sendAlert(secrets, match, publish = telegram) {
   const price = match.price === null ? 'Price not supplied' : `${match.price} ${match.currency || ''}`;
-  const details = Object.entries(match.attributes || {}).filter(([k]) => ['Brand', 'Size', 'Condition'].includes(k)).map(([k, v]) => `${k}: ${v}`);
-  const text = [`New match · ${match.searchName}`, match.title, price, ...details, `Found on ${match.marketplace || match.source}`, ...(match.description ? ['', match.description] : [])].join('\n').slice(0, 4000);
+  const details = Object.entries(match.attributes || {}).filter(([k]) => ['Brand', 'Size', 'Condition', 'Location'].includes(k)).map(([k, v]) => `${k}: ${v}`);
+  const text = [`New match · ${match.searchName}`, match.title, price, ...details, `Found on ${marketplaceName(match.source, match.marketplace)}`, ...(match.description ? ['', match.description] : [])].join('\n').slice(0, 4000);
   const payload = { chat_id: secrets.telegramChatId,
     ...(/^https:\/\//.test(match.url) ? { reply_markup: { inline_keyboard: [[{ text: 'View listing ↗', url: match.url }]] } } : {}),
   };

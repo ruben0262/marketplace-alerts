@@ -1,6 +1,7 @@
 import { deliverSupportTicket } from './support.js';
 import { token } from './security.js';
 import { decryptSecrets, scanMarketplace, scanPlan, sendAlert } from './integrations.js';
+import { facebookInterval } from '../shared/markets.js';
 import { createRates } from './rates.js';
 import { botSecrets, findBot, migrateTelegramUser } from './telegram-bots.js';
 import { productEmail } from './mailer.js';
@@ -60,22 +61,34 @@ export function createWorker({ db, vault, scan = scanMarketplace, send = sendAle
       user = await migrateTelegramUser(db, user);
       search = { ...search, telegramBotIds: (await searches.findOne(lock))?.telegramBotIds || [] };
       delay = user.settings.pollInterval;
-      // Many items or countries make a long scan: hold the search for as long as it can take.
-      const budget = search.sources.reduce((total, source) => total + scanPlan(source, search, user.settings).timeoutMs, 60000);
+      // Many items or places make a long scan: hold the search for as long as its slowest
+      // marketplace can take (they run side by side).
+      const budget = 60000 + Math.max(0, ...search.sources.map(source => scanPlan(source, search, user.settings).timeoutMs));
       if (budget > 300000) await searches.updateOne(lock, { $set: { lockUntil: new Date(Date.now() + budget) } });
       const secrets = decryptSecrets(user, vault), exchange = await rates();
-      for (const source of search.sources) {
-        if (stopping) break;
+      // A wide Facebook search (many places and items) is checked less often than the
+      // account asks, so Facebook doesn't start refusing the server. It waits its turn.
+      const facebook = search.sources.includes('facebook') && scanPlan('facebook', search, user.settings);
+      const facebookEvery = facebook ? facebookInterval(facebook.sites.length, facebook.terms.length, delay) : 0;
+      const sinceFacebook = Date.now() - new Date(search.statuses?.facebook?.checkedAt || 0).getTime();
+      const facebookWait = facebookEvery > delay ? Math.ceil((facebookEvery * 1000 - sinceFacebook) / 1000) : 0;
+      const due = search.sources.filter(source => source !== 'facebook' || facebookWait <= 5);
+      if (!due.length) delay = facebookWait;
+      else if (due.length === 1 && due[0] === 'facebook') delay = Math.max(delay, facebookEvery);
+      // Each marketplace is a separate site and process, so they're searched side by side:
+      // a scan takes as long as its slowest marketplace, not all of them in turn.
+      await Promise.all(due.map(async source => {
+        if (stopping) return;
         const started = performance.now();
         const context = { userId: user._id.toString(), searchId: search._id.toString(), source };
         logger.info('scan.started', context);
         try {
           if (source === 'ebay' && !(ebayKeys.clientId && ebayKeys.clientSecret)) throw new Error('eBay isn’t available on this server right now.');
           const result = await scan({ source, search, user, secrets, ebayKeys, rates: exchange });
-          if (!await searches.findOne({ ...snapshot, active: true })) break;
+          if (!await searches.findOne({ ...snapshot, active: true })) return;
           // Read current destinations: credentials may have changed during a slow scan.
           const latestUser = await users.findOne({ _id: user._id });
-          if (!latestUser) break;
+          if (!latestUser) return;
           await recordResults(latestUser, search, source, result);
           await searches.updateOne(snapshot, { $set: { [`knownProductIds.${source}`]: [...new Set([...(result.knownProductIds || []), ...(search.knownProductIds?.[source] || [])])].slice(0, 5000), [`statuses.${source}`]: { ok: !result.warning, message: result.warning || `${result.items.length} matches from ${result.scanned} listings`, checkedAt: new Date() } }, $addToSet: { initializedSources: source } });
           logger.info('scan.completed', { ...context, count: result.items.length, durationMs: Math.round(performance.now() - started) });
@@ -84,7 +97,7 @@ export function createWorker({ db, vault, scan = scanMarketplace, send = sendAle
           delay = Math.max(delay, 900);
           await searches.updateOne(snapshot, { $set: { [`statuses.${source}`]: { ok: false, message: error.message, checkedAt: new Date() } } });
         }
-      }
+      }));
     } finally {
       const result = await searches.updateOne(snapshot, { $set: { lastRunAt: new Date(), nextRunAt: new Date(Date.now() + delay * 1000) }, $unset: { lockToken: '', lockUntil: '' } });
       if (!result.matchedCount) await searches.updateOne(lock, { $unset: { lockToken: '', lockUntil: '' } });

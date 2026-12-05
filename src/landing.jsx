@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom';
 import { m, useReducedMotion } from 'framer-motion';
 import { ArrowRight, ArrowUpRight, Bell, ChevronDown, Coins, ListPlus, Mail, MoonStar, Search, SlidersHorizontal, Smartphone } from 'lucide-react';
-import { countries, countryCodes, regionGroups, ebaySiteCodes } from '../shared/markets.js';
+import { countries, countryCodes, regionGroups, ebaySiteCodes, facebookPlaceIds } from '../shared/markets.js';
 import { Logo, BrandLogo, Flag } from './ui';
 import { ThemeControl } from './theme';
 import { useSession } from './session';
@@ -34,8 +34,8 @@ const examples = [
 
 const questions = [
   ['How quickly will I hear about a listing?', 'Scout checks each active search on the schedule you choose, as often as every minute, and alerts you when a check finds something new. Marketplaces can be slow or busy at times, so Scout gives you a head start but can’t promise you’ll be first.'],
-  ['Do I need a Vinted or eBay account?', 'No. Scout searches public listings on Vinted and eBay for you. There’s nothing to connect and no keys to set up.'],
-  ['Which countries does Scout search?', `Vinted in ${countryCodes.length} countries. ${regionGroups.map(group => group.id === 'uk' ? 'The United Kingdom' : `${group.name}: ${countryList(group.countries)}`).join('. ')}. eBay in ${countryList(ebaySiteCodes)}. Each search has its own countries.`],
+  ['Do I need a Vinted, eBay or Facebook account?', 'No. Scout searches public listings on Vinted, eBay and Facebook Marketplace for you. There’s nothing to connect and no keys to set up.'],
+  ['Which countries does Scout search?', `Vinted in ${countryCodes.length} countries. ${regionGroups.map(group => group.id === 'uk' ? 'The United Kingdom' : `${group.name}: ${countryList(group.countries)}`).join('. ')}. eBay in ${countryList(ebaySiteCodes)}. Facebook Marketplace around ${facebookPlaceIds.length} cities in those countries, or a whole country at once. Each search has its own countries and places.`],
   ['Which currency is my budget in?', 'The one you choose for each search. Scout suggests one from your countries, converts your budget for the others at the European Central Bank’s daily rate, and checks every listing against it.'],
   ['Can one search look for several things?', 'Yes. Separate them with commas, like “leather jacket, bomber jacket”. Scout looks for each one, up to five per search, and tells you about each listing once.'],
   ['How do notifications reach my phone?', 'Add Scout to your Home Screen. On iPhone (iOS 16.4 or later) tap Share, then Add to Home Screen. On Android, tap Install. Open Scout and turn on notifications. You can also get alerts by email or Telegram.'],
@@ -122,15 +122,15 @@ export default function Landing() {
     <main id="main" tabIndex={-1}>
       <section className="lp-hero lp-wrap" aria-labelledby="hero-title">
         <Reveal className="lp-hero-copy">
-          <span className="lp-pill"><span className="dot dot-good" aria-hidden="true" /> Vinted across Europe, and eBay</span>
+          <span className="lp-pill"><span className="dot dot-good" aria-hidden="true" /> Vinted across Europe, eBay and Facebook</span>
           <h1 id="hero-title">The good ones<br /><em>don’t wait.</em></h1>
-          <p className="lp-lead">Tell Scout what you’re after. It keeps checking Vinted in {countryCodes.length} countries, and eBay, and your phone buzzes the moment something new turns up.</p>
+          <p className="lp-lead">Tell Scout what you’re after. It keeps checking Vinted in {countryCodes.length} countries, eBay and Facebook Marketplace, and your phone buzzes the moment something new turns up.</p>
           <div className="lp-actions">
             <Link to={start} className="button primary lp-button-lg">Start your first search <ArrowRight size={19} aria-hidden="true" /></Link>
             <a href="#how-it-works" className="button secondary lp-button-lg">See how it works</a>
           </div>
           <ul className="lp-assurances">
-            <li>No Vinted or eBay account needed</li>
+            <li>No Vinted, eBay or Facebook account needed</li>
             <li>Alerts on your phone, by email or Telegram</li>
           </ul>
         </Reveal>
@@ -140,6 +140,7 @@ export default function Landing() {
       <section className="lp-strip lp-wrap" aria-label="Where Scout looks and how it tells you">
         <div><BrandLogo source="vinted" decorative={false} /><span><strong>{countryCodes.length} countries</strong><small>UK, Western and Eastern Europe</small></span></div>
         <div><BrandLogo source="ebay" decorative={false} /><span><strong>{ebaySiteCodes.length} sites</strong><small>UK and 5 across Europe</small></span></div>
+        <div><BrandLogo source="facebook" decorative={false} /><span><strong>{facebookPlaceIds.length} cities</strong><small>Marketplace, whole countries or the cities you pick</small></span></div>
         <div><span className="lp-strip-icon" aria-hidden="true"><Bell size={20} /></span><span><strong>Your alerts</strong><small>Phone · Email · Telegram</small></span></div>
       </section>
 
@@ -159,7 +160,7 @@ export default function Landing() {
         <Reveal className="lp-where-copy">
           <span className="lp-kicker">Where it looks</span>
           <h2 id="where-title">One search.<br /><em>Most of Europe.</em></h2>
-          <p>Pick a region and Scout includes every country in it, or choose countries one at a time. eBay searches the UK, Germany, France, Italy, Spain and the Netherlands.</p>
+          <p>Pick a region and Scout includes every country in it, or choose countries one at a time. eBay searches the UK, Germany, France, Italy, Spain and the Netherlands, and Facebook Marketplace covers a whole country or the cities you pick.</p>
           <ul className="lp-regions">{regionGroups.map(group => <li key={group.id} className={`region-${group.id}`}><span className="lp-region-swatch" aria-hidden="true" /><strong>{group.name}</strong><span>{group.countries.length} {group.countries.length === 1 ? 'country' : 'countries'}</span></li>)}</ul>
           <div className="lp-currency"><Coins size={20} aria-hidden="true" /><p><strong>£60 ≈ €70 ≈ 297 zł ≈ 27,600 Ft</strong><span>Your budget, converted for each country at the day’s rate.</span></p></div>
         </Reveal>
@@ -198,6 +199,6 @@ export default function Landing() {
       </section>
     </main>
 
-    <footer className="lp-footer lp-wrap"><Logo /><nav aria-label="Footer"><Link to="/support">Support</Link>{!user && <Link to="/login">Log in</Link>}</nav><p>Independent of Vinted, eBay and Telegram.</p></footer>
+    <footer className="lp-footer lp-wrap"><Logo /><nav aria-label="Footer"><Link to="/support">Support</Link>{!user && <Link to="/login">Log in</Link>}</nav><p>Independent of Vinted, eBay, Facebook and Telegram.</p></footer>
   </div>;
 }

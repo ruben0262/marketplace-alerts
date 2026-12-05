@@ -1,4 +1,6 @@
 // Where Scout can search, shared by the server, the scanner payload and the app.
+import { facebookPlaces, facebookCoverage } from './facebook-places.js';
+
 // Vinted countries are grouped into regions; picking a region picks its countries.
 // `tile` is [column, row] on the small map of Europe in the search editor.
 export const countries = {
@@ -45,6 +47,22 @@ export const ebaySites = {
 };
 export const ebaySiteCodes = Object.keys(ebaySites);
 
+export const marketplaces = ['vinted', 'ebay', 'facebook'];
+
+// Facebook Marketplace searches around a place, not a country site: about 65 km around
+// it, logged out, whatever distance it is given. The places and each country's coverage
+// live in facebook-places.js. Facebook searches somewhere else entirely for a link it
+// doesn't know, so the scanner also refuses results from further than 40 km away.
+export { facebookPlaces, facebookCoverage };
+export const facebookPlaceIds = Object.keys(facebookPlaces);
+export const FACEBOOK_RADIUS_KM = 65;
+// Each place is one page load per item searched: enough to cover a large country.
+export const MAX_FACEBOOK_PLACES = 15;
+// A wide search is checked less often than the account asks, so one search averages no
+// more than one Facebook page every few seconds. Seconds between Facebook checks:
+export const FACEBOOK_SECONDS_PER_PAGE = 6;
+export const facebookInterval = (places, items, pollInterval) => Math.max(pollInterval, places * items * FACEBOOK_SECONDS_PER_PAGE);
+
 export const currencies = {
   GBP: { name: 'British pound', symbol: '£' },
   EUR: { name: 'Euro', symbol: '€' },
@@ -67,23 +85,39 @@ export function searchTerms(query) {
   return [...terms.values()];
 }
 
+// [country, currency] for every site and place a search covers.
+function marketsCovered(vinted = [], ebay = [], sources = ['vinted'], facebook = []) {
+  return [
+    ...(sources.includes('vinted') ? vinted.filter(code => countries[code]).map(code => [code, countries[code].currency]) : []),
+    ...(sources.includes('ebay') ? ebay.filter(code => ebaySites[code]).map(code => [code, ebaySites[code].currency]) : []),
+    ...(sources.includes('facebook') ? facebook.filter(id => facebookPlaces[id]).map(id => [facebookPlaces[id].country, countries[facebookPlaces[id].country].currency]) : []),
+  ];
+}
+
 // The currency a budget is most likely meant in: the one every chosen country uses,
 // otherwise pounds when the UK is included, otherwise euros.
-export function defaultCurrency(vinted = [], ebay = [], sources = ['vinted']) {
-  const used = new Set([
-    ...(sources.includes('vinted') ? vinted.map(code => countries[code]?.currency) : []),
-    ...(sources.includes('ebay') ? ebay.map(code => ebaySites[code]?.currency) : []),
-  ].filter(Boolean));
+export function defaultCurrency(vinted = [], ebay = [], sources = ['vinted'], facebook = []) {
+  const covered = marketsCovered(vinted, ebay, sources, facebook);
+  const used = new Set(covered.map(([, currency]) => currency));
   if (used.size === 1) return [...used][0];
-  return (sources.includes('vinted') && vinted.includes('GB')) || (sources.includes('ebay') && ebay.includes('GB')) ? 'GBP' : 'EUR';
+  return covered.some(([country]) => country === 'GB') ? 'GBP' : 'EUR';
 }
 
 // Every currency a search will meet, so the app can say what a budget converts to.
-export function currenciesFor(vinted = [], ebay = [], sources = ['vinted']) {
-  return [...new Set([
-    ...(sources.includes('vinted') ? vinted.map(code => countries[code]?.currency) : []),
-    ...(sources.includes('ebay') ? ebay.map(code => ebaySites[code]?.currency) : []),
-  ].filter(Boolean))];
+export function currenciesFor(vinted = [], ebay = [], sources = ['vinted'], facebook = []) {
+  return [...new Set(marketsCovered(vinted, ebay, sources, facebook).map(([, currency]) => currency))];
+}
+
+// "Vinted France", "eBay UK" or "Facebook near London", from the site a match was found on.
+export function marketplaceName(source, marketplace = '') {
+  if (source === 'ebay') return ebaySites[String(marketplace).replace(/^EBAY_/, '')]?.name || 'eBay';
+  if (source === 'facebook') {
+    const place = facebookPlaces[String(marketplace).replace(/^facebook:/, '')];
+    return place ? `Facebook near ${place.name}` : 'Facebook Marketplace';
+  }
+  if (source !== 'vinted') return 'Scout';
+  const code = countryCodes.find(item => String(marketplace).endsWith(`vinted.${countries[item].domain}`));
+  return code ? `Vinted ${code === 'GB' ? 'UK' : countries[code].name}` : 'Vinted';
 }
 
 // Amount in `from` expressed in `to`, using euro-based rates (EUR = 1).

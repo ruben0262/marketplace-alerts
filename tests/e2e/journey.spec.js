@@ -135,10 +135,10 @@ test('landing page has a working primary action and stays within the viewport', 
   await expect(page.getByRole('main')).toBeFocused();
   await expect(page.getByRole('link', { name: 'Start your first search' })).toBeVisible();
   await fitsViewport(page);
-  await page.getByText('Do I need a Vinted or eBay account?', { exact: true }).click();
-  await expect(page.getByText('No. Scout searches public listings on Vinted and eBay for you.', { exact: false })).toBeVisible();
+  await page.getByText('Do I need a Vinted, eBay or Facebook account?', { exact: true }).click();
+  await expect(page.getByText('No. Scout searches public listings on Vinted, eBay and Facebook Marketplace for you.', { exact: false })).toBeVisible();
   await page.getByText('Which countries does Scout search?', { exact: true }).click();
-  await expect(page.getByText(/^Vinted in 23 countries\..*Eastern Europe: Poland, .* and Greece\. eBay in the United Kingdom, Germany, France, Italy, Spain and the Netherlands\./)).toBeVisible();
+  await expect(page.getByText(/^Vinted in 23 countries\..*Eastern Europe: Poland, .* and Greece\. eBay in the United Kingdom, Germany, France, Italy, Spain and the Netherlands\. Facebook Marketplace around \d{3} cities in those countries, or a whole country at once\./)).toBeVisible();
   await page.getByRole('heading', { name: 'Posted. Matched. In your pocket.' }).scrollIntoViewIfNeeded();
   await expect(page.getByRole('heading', { name: 'Posted. Matched. In your pocket.' })).toBeVisible();
   await page.evaluate(() => window.scrollTo(0, 0));
@@ -356,6 +356,139 @@ test('a search looks for several items in chosen regions and countries, with its
   await expect(page.getByLabel('Currency', { exact: true })).toHaveValue('GBP');
   await fitsViewport(page);
   await page.screenshot({ path: `test-results/editor-countries-${testInfo.project.name}.png`, fullPage: true, animations: 'disabled' });
+  expect(errors).toEqual([]);
+});
+
+test('a Facebook Marketplace search covers whole countries or chosen cities, with no Facebook account to connect', async ({ page }, testInfo) => {
+  test.setTimeout(60000);
+  const errors = []; page.on('pageerror', e => errors.push(e.message));
+  await register(page, testInfo);
+  await page.goto('/app/searches/new');
+  await page.getByLabel('Search for', { exact: true }).fill('road bike');
+  const chooseFacebook = page.getByRole('button', { name: /^Facebook Marketplace\s*Around \d{3} cities in Europe/ });
+  await chooseFacebook.click();
+  await expect(chooseFacebook).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: /^Vinted\s*23 countries/ }).click();
+
+  const places = page.getByRole('group', { name: 'Facebook places', exact: true });
+  const chosen = places.getByRole('list', { name: 'Chosen places' }).getByRole('listitem');
+  const city = name => places.getByRole('checkbox', { name, exact: true });
+  const cities = places.getByRole('checkbox').filter({ hasNotText: 'Whole country' });
+  const wholeCountry = name => places.getByRole('checkbox', { name: new RegExp(`^Whole country: ${name}, \\d+ places$`) });
+  const placeCount = async name => Number((await wholeCountry(name).getAttribute('aria-label')).match(/(\d+) places$/)[1]);
+  await expect(places).toContainText('Facebook searches about 65 km around each place.');
+  // A new account starts around London; the last place can't be removed.
+  await expect(chosen).toHaveText(['London']);
+  await expect(city('London')).toBeChecked();
+  await places.getByRole('button', { name: 'Remove London', exact: true }).click();
+  await expect(toast(page, 'Keep at least one place selected.')).toBeVisible();
+  await expect(chosen).toHaveText(['London']);
+  // Countries open to show their cities; typing opens every match, whatever the accents.
+  const france = places.getByRole('button', { name: /^France/ });
+  await expect(france).toHaveAttribute('aria-expanded', 'false');
+  await expect(city('Paris')).toHaveCount(0);
+  await france.click();
+  await expect(france).toHaveAttribute('aria-expanded', 'true');
+  await expect(city('Paris')).toBeVisible();
+  await france.click();
+  const find = places.getByLabel('Find a city', { exact: true });
+  await find.fill('malmo');
+  await expect(cities).toHaveCount(1);
+  await places.getByText('Malmö', { exact: true }).click();
+  await expect(city('Malmö')).toBeChecked();
+  await find.fill('Slovenia');
+  await expect(city('Ljubljana')).toBeVisible();
+  await expect(city('Maribor')).toBeVisible();
+  await find.fill('atlantis');
+  await expect(places.getByText('No city matches “atlantis”. Choose the nearest one: Facebook includes 65 km around it.', { exact: true })).toBeVisible();
+  await find.fill('');
+  await places.getByRole('button', { name: 'Remove Malmö', exact: true }).click();
+
+  // A whole country takes the places that together reach most of its people.
+  const ireland = wholeCountry('Ireland'), irish = await placeCount('Ireland');
+  await expect(ireland).toHaveAttribute('aria-checked', 'false');
+  await ireland.click();
+  await expect(ireland).toHaveAttribute('aria-checked', 'true');
+  await expect(chosen).toHaveCount(1 + irish);
+  await expect(chosen.first()).toHaveText('London');
+  await expect(places.getByRole('list', { name: 'Chosen places' })).toContainText('Dublin');
+  await expect(places).toContainText(`${1 + irish} of 15 · Searching around Ireland and London`);
+  // Taking one out leaves the country partly chosen; the switch then fills it in again.
+  await places.getByRole('button', { name: 'Remove Cork', exact: true }).click();
+  await expect(ireland).toHaveAttribute('aria-checked', 'mixed');
+  await ireland.click();
+  await expect(ireland).toHaveAttribute('aria-checked', 'true');
+  await ireland.click();
+  await expect(ireland).toHaveAttribute('aria-checked', 'false');
+  await expect(chosen).toHaveText(['London']);
+
+  // Fifteen places at most: a country that doesn't fit says so, and cities wait for room.
+  const uk = wholeCountry('United Kingdom'), british = await placeCount('United Kingdom');
+  expect(british).toBeLessThan(15);
+  await uk.click();
+  await expect(uk).toHaveAttribute('aria-checked', 'true');
+  await expect(chosen).toHaveCount(british);
+  const french = await placeCount('France');
+  await wholeCountry('France').click();
+  await expect(toast(page, `Covering France adds ${french} places, and only ${15 - british} more fit. Remove some places first.`)).toBeVisible();
+  await france.click();
+  const free = ['Paris', 'Lyon', 'Marseille', 'Toulouse', 'Nice'].slice(0, 15 - british);
+  for (const name of free) await places.getByText(name, { exact: true }).click();
+  await expect(places).toContainText('15 of 15');
+  await expect(city('Bordeaux')).toBeDisabled();
+  await expect(places.getByText('That’s 15 places. Remove one to choose another.', { exact: true })).toBeVisible();
+  await places.getByRole('button', { name: `Remove ${free.at(-1)}`, exact: true }).click();
+  await expect(city('Bordeaux')).toBeEnabled();
+  const kept = free.slice(0, -1);
+  const where = kept.length > 2 ? `the UK and ${kept.length} more places` : ['the UK', ...kept].join(', ').replace(/, ([^,]+)$/, ' and $1');
+  await expect(places).toContainText(`${british + kept.length} of 15 · Searching around ${where}`);
+  // Two items over that many places: Facebook is checked less often than the account's two minutes.
+  await page.getByLabel('Search for', { exact: true }).fill('road bike, bike frame');
+  const every = Math.ceil((british + kept.length) * 2 * 6 / 60);
+  await expect(places.getByText(`With ${british + kept.length} places and 2 items, Facebook is checked every ${every} minutes, so Facebook doesn’t start refusing Scout.`, { exact: true })).toBeVisible();
+  // London keeps the budget in pounds; the other places' currencies are converted.
+  await expect(page.getByLabel('Currency', { exact: true })).toHaveValue('GBP');
+  await page.getByLabel('Maximum price', { exact: true }).fill('300');
+  await expect(page.getByText(/^Converted at today’s rate: £300 ≈ €\d/)).toBeVisible();
+  if (onDesktop()) {
+    await expect(summary(page)).toContainText(`Facebook around ${where}`);
+    await expect(summary(page)).toContainText(`Facebook every ${every} min`);
+  }
+  await fitsViewport(page);
+  await page.screenshot({ path: `test-results/editor-facebook-${testInfo.project.name}.png`, fullPage: true, animations: 'disabled' });
+  await page.getByRole('button', { name: 'Start scouting', exact: true }).click();
+  await expect(toast(page, 'Search created. Scout is checking it now.')).toBeVisible();
+
+  const card = page.getByRole('article', { name: 'Road bike, bike frame', exact: true });
+  await expect(card).toContainText(`Facebook around ${where}`);
+  await expect(card.getByRole('img', { name: 'Facebook Marketplace' })).toBeVisible();
+  await page.getByRole('link', { name: 'Edit Road bike, bike frame' }).click();
+  await expect(chosen).toHaveCount(british + kept.length);
+  await expect(uk).toHaveAttribute('aria-checked', 'true');
+  // The next search starts from the same places.
+  await page.goto('/app/searches/new');
+  await page.getByRole('button', { name: /^Facebook Marketplace/ }).click();
+  await expect(chosen).toHaveCount(british + kept.length);
+  // Phones hide the tab bar while editing.
+  await page.getByRole('link', { name: 'My searches', exact: true }).click();
+
+  await connections(page, 'Facebook');
+  const facebook = page.locator('#facebook');
+  await expect(facebook.getByText('Not tested yet', { exact: true })).toBeVisible();
+  await expect(facebook).toContainText('no Facebook account needed');
+  await expect(facebook.getByRole('textbox')).toHaveCount(0);
+  await expect(facebook.getByRole('heading', { name: /^Eastern Europe/ })).toContainText('cities');
+  await expect(facebook.getByText(/^Slovenia · \d+$/)).toBeVisible();
+  await facebook.getByRole('button', { name: 'Test connection', exact: true }).click();
+  await expect(facebook.getByText('Connected', { exact: true })).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Facebook', exact: true })).toContainText('Connected');
+  await fitsViewport(page);
+
+  await go(page, 'Finds');
+  await page.getByRole('group', { name: 'Filter by marketplace' }).getByRole('button', { name: 'Facebook', exact: true }).click();
+  await expect(page).toHaveURL(/source=facebook/);
+  await expect(page.getByRole('heading', { name: 'Vintage Adidas track jacket', exact: true })).toBeVisible({ timeout: 20000 });
+  await expect(page.locator('.find').first().getByRole('img', { name: 'Facebook Marketplace' })).toBeVisible();
   expect(errors).toEqual([]);
 });
 

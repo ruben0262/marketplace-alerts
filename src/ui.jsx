@@ -10,7 +10,7 @@ export function Logo({ to }) {
   return <Link to={to ?? (session?.user ? '/app' : '/')} className="logo" aria-label="Scout home"><img className="logo-mark" src="/favicon.svg?v=3" alt="" width="32" height="32" /><span className="logo-word">scout<span className="logo-dot">.</span></span></Link>;
 }
 
-const brandNames = { vinted: 'Vinted', ebay: 'eBay', telegram: 'Telegram' };
+const brandNames = { vinted: 'Vinted', ebay: 'eBay', facebook: 'Facebook Marketplace', telegram: 'Telegram' };
 export const sourceName = source => brandNames[source] || 'Scout';
 export function BrandLogo({ source, decorative = true, className = '' }) {
   return <span className={`brand-logo brand-${source} ${className}`}><img src={`/brands/${source}.svg`} alt={decorative ? '' : brandNames[source]} /></span>;
@@ -159,7 +159,7 @@ export function MatchCard({ item }) {
       <div className="find-body">
         <strong className="find-price">{price}</strong>
         <h3>{item.title}</h3>
-        <p className="find-meta"><span>{relative(item.foundAt)}</span>{item.attributes?.Size && <span>Size {item.attributes.Size}</span>}</p>
+        <p className="find-meta"><span>{relative(item.foundAt)}</span>{item.attributes?.Size && <span>Size {item.attributes.Size}</span>}{item.attributes?.Location && <span>{item.attributes.Location}</span>}</p>
         {item.searchName && <p className="find-search">{item.searchName}</p>}
       </div>
     </a>

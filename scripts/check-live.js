@@ -33,7 +33,7 @@ if ([...flags].some(flag => !['--browser-only', '--send-tests', '--scan-and-queu
     if (me.status !== 200) throw new Error('Profile lookup failed');
     const user = me.body.user;
     console.log(JSON.stringify({ check: 'profile', ok: true, telegramDestinations: user.telegramBots.length, emailDeliveryConfigured: !!sendEmail, emailVerified: !!user.emailVerified }));
-    for (const source of ['vinted', 'ebay']) {
+    for (const source of ['vinted', 'ebay', 'facebook']) {
       if (source === 'ebay' && !user.ebayAvailable) {
         console.log(JSON.stringify({ source, skipped: 'EBAY_CLIENT_ID and EBAY_CLIENT_SECRET are not set on this server' })); continue;
       }
@@ -61,7 +61,7 @@ if ([...flags].some(flag => !['--browser-only', '--send-tests', '--scan-and-queu
       const worker = createWorker({ db: connection.db, vault: secretVault, sendEmail });
       const started = new Date(), scanned = await worker.scanNext(userId);
       const rows = await searches.find({ userId }, { projection: { sources: 1, statuses: 1, lastRunAt: 1 } }).toArray();
-      console.log(JSON.stringify({ check: 'scan', scanned, searches: rows.map((row, index) => ({ search: index + 1, sources: ['vinted', 'ebay'].filter(source => row.sources.includes(source)).map(source => ({ source, ok: typeof row.statuses?.[source]?.ok === 'boolean' ? row.statuses[source].ok : null })) })), matches: await connection.db.collection('matches').countDocuments({ userId }) }));
+      console.log(JSON.stringify({ check: 'scan', scanned, searches: rows.map((row, index) => ({ search: index + 1, sources: ['vinted', 'ebay', 'facebook'].filter(source => row.sources.includes(source)).map(source => ({ source, ok: typeof row.statuses?.[source]?.ok === 'boolean' ? row.statuses[source].ok : null })) })), matches: await connection.db.collection('matches').countDocuments({ userId }) }));
       if (scanned && rows.some(row => row.lastRunAt >= started && Object.values(row.statuses || {}).some(status => status.ok === false))) process.exitCode = 1;
     }
   } catch {

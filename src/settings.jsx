@@ -4,7 +4,7 @@ import { ChevronDown, LoaderCircle, PlugZap, MailCheck, SlidersHorizontal, KeyRo
 import { useSession } from './session';
 import { api, useAction } from './api';
 import { BrandLogo, PageHeader, Field, Submit, Switch, Status, Flag, RecoveryKey, relative } from './ui';
-import { countries, regionGroups, ebaySites, ebaySiteCodes } from '../shared/markets.js';
+import { countries, regionGroups, ebaySites, ebaySiteCodes, facebookPlaces, facebookPlaceIds } from '../shared/markets.js';
 import TelegramSettings, { TelegramRecovery } from './telegram';
 import { DeviceNotifications } from './notifications';
 import { ThemePicker } from './theme';
@@ -77,7 +77,7 @@ export default function Settings() {
   }, [location.hash]);
   const set = (key, value) => setSettings(s => ({ ...s, [key]: value }));
   const savePreferences = e => { e.preventDefault(); preferences.run(async notify => {
-    const { vintedRegions, ebayRegions, currency, browserNotifications, notifications, theme, ...general } = settings;
+    const { vintedRegions, ebayRegions, facebookLocations, currency, browserNotifications, notifications, theme, ...general } = settings;
     const result = await api('/settings', { method: 'PATCH', body: { settings: general, ...(translationKey && { credentials: { deeplApiKey: translationKey } }) } });
     setUser(result.user); setTranslationKey(''); notify('Preferences saved. They apply from the next check.');
   }); };
@@ -130,13 +130,13 @@ const connectionTone = (status, available) => !available ? 'off' : status?.ok ? 
 
 function Coverage({ groups }) {
   return <div className="coverage">{groups.map(group => <div className="coverage-group" key={group.name}>
-    <h3>{group.name}<span>{group.codes.length} {group.codes.length === 1 ? 'country' : 'countries'}</span></h3>
-    <ul>{group.codes.map(code => <li key={code}><Flag code={code} />{group.label(code)}</li>)}</ul>
+    <h3>{group.name}<span>{group.count ?? group.codes.length} {group.unit?.(group.count ?? group.codes.length) || (group.codes.length === 1 ? 'country' : 'countries')}</span></h3>
+    <ul>{group.codes.map(code => <li key={code}><Flag code={group.flag?.(code) || code} />{group.label(code)}</li>)}</ul>
   </div>)}</div>;
 }
 
-// Vinted and eBay come with Scout: nothing to set up, only a reachability test.
-function Marketplace({ source, available, intro, groups }) {
+// Vinted, eBay and Facebook come with Scout: nothing to set up, only a reachability test.
+function Marketplace({ source, available, intro, groups, choose = 'Pick the countries for each search in the search editor.' }) {
   const { user, refresh } = useSession(), action = useAction(), [test, setTest] = useState(null);
   const status = test || user.connections[source], tone = connectionTone(status, available);
   const testConnection = () => action.run(async notify => {
@@ -152,21 +152,27 @@ function Marketplace({ source, available, intro, groups }) {
       </div>
       <button className="button secondary" type="button" disabled={action.busy || !available} onClick={testConnection}>{action.busy ? <LoaderCircle size={17} className="spin" /> : <PlugZap size={17} />} Test connection</button>
     </div>
-    <p className="panel-help">{intro} Pick the countries for each search in the search editor.</p>
+    <p className="panel-help">{intro} {choose}</p>
     <Coverage groups={groups} />
   </section>;
 }
 
 const vintedGroups = regionGroups.map(group => ({ name: group.name, codes: group.countries, label: code => countries[code].name }));
 const ebayGroups = [{ name: 'eBay sites', codes: ebaySiteCodes, label: code => ebaySites[code].name.replace('eBay ', '') }];
+// Facebook's places, by region like Vinted's countries, counted per country: there are
+// too many cities to list here.
+const citiesIn = code => facebookPlaceIds.filter(id => facebookPlaces[id].country === code).length;
+const facebookGroups = regionGroups.map(group => ({ name: group.name, codes: group.countries, count: group.countries.reduce((total, code) => total + citiesIn(code), 0),
+  unit: count => count === 1 ? 'city' : 'cities', label: code => `${countries[code].name} · ${citiesIn(code)}` }));
 
 export function Connections() {
   const { user } = useSession(), [params, setParams] = useSearchParams();
-  const active = ['vinted', 'ebay', 'telegram'].includes(params.get('tab')) ? params.get('tab') : 'vinted';
+  const active = ['vinted', 'ebay', 'facebook', 'telegram'].includes(params.get('tab')) ? params.get('tab') : 'vinted';
   const verified = (user.telegramBots || []).filter(bot => bot.connection?.ok).length, bots = user.telegramBots?.length || 0;
   const choices = [
     { id: 'vinted', name: 'Vinted', kind: 'Marketplace', tone: connectionTone(user.connections.vinted, true), detail: user.connections.vinted?.ok ? 'Connected' : 'Ready' },
     { id: 'ebay', name: 'eBay', kind: 'Marketplace', tone: connectionTone(user.connections.ebay, user.ebayAvailable), detail: !user.ebayAvailable ? 'Not available' : user.connections.ebay?.ok ? 'Connected' : 'Ready' },
+    { id: 'facebook', name: 'Facebook', kind: 'Marketplace', tone: connectionTone(user.connections.facebook, true), detail: user.connections.facebook?.ok ? 'Connected' : 'Ready' },
     { id: 'telegram', name: 'Telegram', kind: 'Alerts', tone: verified ? 'good' : bots ? 'warn' : 'off', detail: bots ? `${bots} ${bots === 1 ? 'chat' : 'chats'}` : 'Not set up' },
   ];
   return <>
@@ -183,6 +189,7 @@ export function Connections() {
       <div role="tabpanel" id={`connection-panel-${active}`} aria-labelledby={`connection-tab-${active}`} className="connection-panel" key={active}>
         {active === 'vinted' && <Marketplace source="vinted" available intro="Included with Scout, no Vinted account needed." groups={vintedGroups} />}
         {active === 'ebay' && <Marketplace source="ebay" available={!!user.ebayAvailable} intro={user.ebayAvailable ? 'Included with Scout, no eBay account or keys needed.' : 'eBay searches appear here once the server is set up for them.'} groups={ebayGroups} />}
+        {active === 'facebook' && <Marketplace source="facebook" available intro="Included with Scout, no Facebook account needed. Scout reads Marketplace’s public search, the one you see when you’re logged out." choose="Facebook searches about 65 km around each place. Pick whole countries or cities for each search in the search editor." groups={facebookGroups} />}
         {active === 'telegram' && <TelegramSettings />}
       </div>
     </div>

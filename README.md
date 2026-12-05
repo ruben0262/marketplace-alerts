@@ -1,11 +1,11 @@
 # Scout · Marketplace Alerts
 
-A mobile-first React app for finding products on Vinted and eBay, with a Node.js API, MongoDB accounts and per-user settings, and in-app notifications with optional email and private Telegram destinations. The existing Python marketplace adapters do the actual searches.
+A mobile-first React app for finding products on Vinted, eBay and Facebook Marketplace, with a Node.js API, MongoDB accounts and per-user settings, and in-app notifications with optional email and private Telegram destinations. The existing Python marketplace adapters do the actual searches.
 
 - Landing page in the app's own design language, with a phone of example alerts, the Vinted country map, and reduced-motion support.
 - Email sign-up, email-or-username login, password changes, email verification, and recovery by email, one-time key or a verified private Telegram destination.
 - Overview, visual search builder, editable/pausable searches, matching listings, notifications, Connections tabs, and account preferences.
-- Vinted in 23 European countries, grouped into the UK, Western Europe and Eastern Europe; eBay UK, Germany, France, Italy, Spain and the Netherlands through the server's own eBay keys. Users never add marketplace keys or proxies.
+- Vinted in 23 European countries, grouped into the UK, Western Europe and Eastern Europe; eBay UK, Germany, France, Italy, Spain and the Netherlands through the server's own eBay keys; Facebook Marketplace around 230 towns and cities in those countries, or whole countries at once, read from its public search without a Facebook account. Users never add marketplace keys, accounts or proxies.
 - One search can look for several items (comma-separated, up to five), in its own countries, with a budget in a currency of its choice that is converted for every country at the European Central Bank's daily rate.
 - MongoDB stores accounts, sessions, encrypted credentials, settings, searches, matching products, and delivery history.
 - Quiet first scans, per-destination cross-search deduplication, expiring worker leases, marketplace cooldowns, and retryable Telegram/email delivery.
@@ -83,7 +83,7 @@ docker compose ps
 
 The deployment check verifies public-origin settings, MongoDB access/indexes, and SMTP TLS/authentication without sending mail. After the tunnel is online, open the public site and check signup, login and a fresh reset link. Containers restart unless explicitly stopped; enable Docker at server boot. A Docker healthcheck reports failures but does not itself restart an unhealthy running process.
 
-The background worker claims one search at a time and limits delivery bursts. Database leases permit multiple processes without concurrent work on one search. Scale modestly: Vinted and eBay impose their own rate limits, and every item × country in a search adds requests (a search for 5 items across all 23 countries makes 115 catalogue requests per check, about a second apart). After the first check each request is a short probe that stops at listings already seen. Poll intervals are targets, not guarantees; slow searches can delay others. The default is two minutes, with a fifteen-minute cooldown after a marketplace failure. Search subprocesses have a time limit that grows with the number of items and countries (two to fifteen minutes per source), and the search's lease is extended to match.
+The background worker claims one search at a time and limits delivery bursts. Database leases permit multiple processes without concurrent work on one search. Scale modestly: Vinted, eBay and Facebook impose their own rate limits, and every item × country in a search adds requests (a search for 5 items across all 23 countries makes 115 catalogue requests per check, about a second apart). Facebook is one page load per item × place, four at a time with starts half a second apart. A search allows 15 places, and one with many places and items is checked less often than the account's interval: no more than one Facebook page every six seconds on average (15 places × 5 items is every 7.5 minutes). A search's marketplaces are scanned side by side, so a scan takes as long as its slowest marketplace. After the first check each request is a short probe that stops at listings already seen. Poll intervals are targets, not guarantees; slow searches can delay others. The default is two minutes, with a fifteen-minute cooldown after a marketplace failure. Search subprocesses have a time limit that grows with the number of items and countries (two to fifteen minutes per source), and the search's lease is extended to match.
 
 ## Import an existing profile
 
@@ -97,12 +97,27 @@ The importer reads `config.yaml`, or `config.example.yaml` if no personal YAML e
 
 New users sign up with an email address and receive their own blank configuration and a recovery key. Existing imported usernames still work in the “Email or username” login field; add an email later under Account & preferences. No user inherits imported environment credentials.
 
+## Facebook Marketplace
+
+Meta has no API for searching Marketplace; its Marketplace APIs are for partners listing their own stock, and its Content Library is for approved researchers. Scout therefore reads the public search page, the one anyone sees on facebook.com without logging in. For each item and place the scanner loads `facebook.com/marketplace/<place>/search/` sorted newest first, with the budget and age as Facebook's own filters, and reads the first page of results (24 listings) from the JSON the page carries for its own scripts. There is no account, login or cookie of anyone's. Pages load four at a time, their starts half a second apart, so a search of 15 places takes seconds rather than minutes. Searches run every few minutes and Facebook lists newest first, so one page per check keeps up.
+
+What to expect:
+
+- **Places, and whole countries.** Facebook searches around a place, which it knows by a name in its links (`london`) or by its own place ID (`111980668819694` for Ljubljana). Scout has 230 towns and cities in `shared/facebook-places.js`. Most IDs come from Wikidata's “Facebook Places ID” property; the rest were read from the towns Facebook's own listings name. Every one was checked live to search within a few kilometres of where they say (two wrong Wikidata IDs, one of them Portsmouth, New Hampshire, were dropped). Each country also has a coverage: the fewest places whose 65 km circles reach most of its people, which the editor's **Whole country** switch adds in one go.
+- **Never the wrong city.** Facebook quietly searches San Francisco for a name it doesn't recognise, so on every search the scanner compares the location the page reports with the place's coordinates and refuses results from more than 40 km away.
+- **About 65 km around each place.** Logged out, Facebook searches 65 km around a place (its page says so) and ignores any distance it is given, so the app doesn't offer one. Listings that can be posted may come from further away.
+- **Relevance.** Facebook pads results with loosely related listings, so a listing is kept only when its title contains every word of the item searched for (a plural also counts). Brands, sizes, keywords, budget and age are then checked as for the other marketplaces. Results carry title, price, photo, listing time and the seller's town, but no description, condition or seller name.
+- **When Facebook says no.** A login wall, rate limiting, an outage or a changed page layout each shows as its own message on the search and in Connections, and the search retries after the usual cooldown. A place that fails is named in a warning while the others still report.
+
+Facebook's terms restrict automated access. Scout fetches only public listings, slowly, as one visitor would, but Facebook can block the server's IP or change its pages at any time. If that happens, Facebook searches show the reason and the rest of Scout keeps working.
+
 ## Connections and per-search alerts
 
-Open **Connections** in the app navigation. Its Vinted, eBay and Telegram tabs show what Scout can reach:
+Open **Connections** in the app navigation. Its Vinted, eBay, Facebook and Telegram tabs show what Scout can reach:
 
 - **Vinted:** included for everyone, no account or proxy. Shows the 23 countries by region and tests that Vinted can be reached.
 - **eBay:** included for everyone through the server's own keys. Set `EBAY_CLIENT_ID` and `EBAY_CLIENT_SECRET` (production keys with Browse API access from developer.ebay.com) in `.env`, or `deploy/.env` for Docker; both the web and worker processes read them. Without them eBay shows as unavailable and searches can't choose it. Keys users saved in earlier versions are ignored.
+- **Facebook Marketplace:** included for everyone, with no Facebook account, login or cookies; see [Facebook Marketplace](#facebook-marketplace) below. Shows how many places each country has, by region, and tests that Facebook's search can be reached.
 - **Telegram:** add named destinations with a bot token and numeric chat ID. Open `@BotFather` to create a bot, start a chat with it, then save and test the destination. Several destinations can use different bots or chats. Credentials remain private to the account and are never returned to the browser; editing shows blank replacement fields.
 
 ## Items, countries and currency
@@ -112,9 +127,10 @@ Each search chooses where it looks in the search editor:
 - **Items:** separate several items with commas, such as `leather jacket, bomber jacket`. Each is searched separately (up to five), and a listing found by more than one is reported once.
 - **Vinted countries:** three region switches (UK, Western Europe, Eastern Europe) select or clear every country in the region, and the map selects single countries. A region partly chosen shows as mixed. At least one country stays selected.
 - **eBay sites:** UK, Germany, France, Italy, Spain and the Netherlands.
-- **Currency:** the budget's currency. It follows the chosen countries (one shared currency, otherwise pounds when the UK is included, otherwise euros) until someone picks one. Each country is asked for the budget in its own currency, rounded outwards, and every listing is then checked exactly in the search's currency using the ECB's daily reference rates (cached in MongoDB, refreshed every six hours, with an approximate fallback table if the ECB can't be reached). Phone alerts show the listing's price and, when it differs, roughly what it is in the search's currency, such as “€45 (≈ £39) on Vinted France”.
+- **Facebook places:** up to 15. Each country has a **Whole country** switch that adds its coverage, shown as mixed when partly chosen; countries open to show their towns and cities, which can be chosen one by one. Chosen places show as chips; type a city or country (accents optional) to open every match. Facebook searches about 65 km around each place. With many places and items the editor says how often Facebook will be checked.
+- **Currency:** the budget's currency. It follows the chosen countries and places (one shared currency, otherwise pounds when the UK is included, otherwise euros) until someone picks one. Each country is asked for the budget in its own currency, rounded outwards, and every listing is then checked exactly in the search's currency using the ECB's daily reference rates (cached in MongoDB, refreshed every six hours, with an approximate fallback table if the ECB can't be reached). Phone alerts show the listing's price and, when it differs, roughly what it is in the search's currency, such as “€45 (≈ £39) on Vinted France”.
 
-New searches start from the countries and currency used last. Adding items or countries to a search fills the new results in quietly, as on a first check, so widening a search doesn't send a burst of older listings.
+New searches start from the countries, places and currency used last. Adding items, countries or places to a search fills the new results in quietly, as on a first check, so widening a search doesn't send a burst of older listings.
 - **Telegram:** add named destinations with a bot token and numeric chat ID. Open `@BotFather` to create a bot, start a chat with it, then save and test the destination. Several destinations can use different bots or chats. Credentials remain private to the account and are never returned to the browser; editing shows blank replacement fields.
 
 In each search, choose zero, one or several Telegram destinations. New searches enable **In-app notifications** by default; **Email alerts** are optional and require a verified email plus configured SMTP. Leaving Telegram unchecked does not prevent matching listings from appearing in the app. Routes apply to future finds; changing destinations does not replay old matches. Deleting a destination removes it from searches and cancels its pending deliveries. Imported single-bot accounts migrate automatically to a named destination without copying credentials to other users.
@@ -174,7 +190,7 @@ Live checks are optional and never run as part of the automated suite. Put tempo
 
 ```bash
 npm run check:live
-# Login and real Vinted/eBay connection checks; no test-message sends.
+# Login and real Vinted/eBay/Facebook connection checks; no test-message sends.
 
 npm run check:live -- --send-tests
 # Also sends ONE REAL Telegram test to EACH saved destination.
@@ -208,6 +224,7 @@ Never point ordinary automated tests at your production database. External deliv
 | `server/logger.js` | Allowlisted operational events, stdout and bounded rotating files |
 | `server/telegram-bots.js` | Private bot migration, credential storage and public masked status |
 | `listing_monitor/bridge.py` | Per-user adapter/filter/translation execution |
+| `listing_monitor/marketplaces/facebook.py` | Facebook Marketplace from its public search page, with the place check |
 | `scripts/` | Explicit profile import and live validation |
 | `tests/` | Account, isolation, worker, import, adapter and browser behavior tests |
 | `docs/design-system.md` | Tokens, breakpoints, components and wireframes for the app UI |

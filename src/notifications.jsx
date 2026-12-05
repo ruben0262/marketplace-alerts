@@ -11,7 +11,7 @@ const NotificationsContext = createContext(null);
 export const useNotifications = () => useContext(NotificationsContext);
 
 // "£28 on Vinted for Weekend jacket": the same line as a push notification.
-const knownSource = source => ['vinted', 'ebay'].includes(source);
+const knownSource = source => ['vinted', 'ebay', 'facebook'].includes(source);
 export function alertDetail(item) {
   const price = formatPrice(item.price, item.currency);
   return [price && `${price} on ${sourceName(item.source)}`, !price && knownSource(item.source) && sourceName(item.source), item.searchName && `for ${item.searchName}`].filter(Boolean).join(' ') || item.body;

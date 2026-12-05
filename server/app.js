@@ -14,6 +14,7 @@ import { isSameOriginRequest } from './origins.js';
 import { migrateTelegramAccounts, migrateTelegramUser, telegramMigration, newBot, findBot, botSecrets, publicBot } from './telegram-bots.js';
 import { cancelDeliveries } from './deliveries.js';
 import { pushKeys, createPushSender, subscriptionSchema, MAX_SUBSCRIPTIONS } from './push.js';
+import { marketplaces } from '../shared/markets.js';
 
 const failure = (status, message) => Object.assign(new Error(message), { status });
 const objectId = id => { if (!/^[a-f\d]{24}$/i.test(id)) throw failure(404, 'Not found.'); return new ObjectId(id); };
@@ -307,17 +308,18 @@ export async function createApp({ db, vault, appUrl = 'http://localhost:5173', s
   });
   app.post('/api/telegram-bots/:id/test', (req, res) => testBot(req, res, findBot(req.user, req.params.id)));
   app.post('/api/connections/:source/test', async (req, res) => {
-    const source = z.enum(['telegram', 'vinted', 'ebay']).parse(req.params.source);
+    const source = z.enum(['telegram', ...marketplaces]).parse(req.params.source);
     if (source === 'telegram') return testBot(req, res, req.user.telegramBots?.[0]);
     await limit(`connection:${req.user._id}:${source}`, 3, 60000);
     const secrets = decryptSecrets(req.user, vault);
     let status;
     try {
       if (source === 'ebay' && !ebayAvailable) throw new Error('eBay isn’t available on this server yet.');
-      const search = searchSchema.parse({ name: 'Connection test', query: 'boxraw', sources: [source] });
-      // One site is enough to show the marketplace can be reached.
+      // Facebook pads a rare word with unrelated listings that Scout then drops, so it gets a common one.
+      const search = searchSchema.parse({ name: 'Connection test', query: source === 'facebook' ? 'chair' : 'boxraw', sources: [source] });
+      // One site or place is enough to show the marketplace can be reached.
       const markets = searchMarkets(search, req.user.settings);
-      const result = await scan({ source, user: req.user, secrets, ebayKeys, rates: await rates(), search: { ...search, ...markets, vintedRegions: markets.vintedRegions.slice(0, 1), ebayRegions: markets.ebayRegions.slice(0, 1) } });
+      const result = await scan({ source, user: req.user, secrets, ebayKeys, rates: await rates(), search: { ...search, ...markets, vintedRegions: markets.vintedRegions.slice(0, 1), ebayRegions: markets.ebayRegions.slice(0, 1), facebookLocations: markets.facebookLocations.slice(0, 1) } });
       status = { ok: !result.warning, message: result.warning || `Connected. Search returned ${result.scanned} listings.` };
     } catch (error) { status = { ok: false, message: error.message }; }
     status.checkedAt = new Date();
@@ -333,7 +335,7 @@ export async function createApp({ db, vault, appUrl = 'http://localhost:5173', s
   // A search keeps its own countries and currency; the account remembers the latest
   // choice so the next new search starts from it.
   const withMarkets = (input, user) => ({ ...input, ...searchMarkets(input, user.settings) });
-  const rememberMarkets = (user, search) => users.updateOne({ _id: user._id }, { $set: { 'settings.vintedRegions': search.vintedRegions, 'settings.ebayRegions': search.ebayRegions, 'settings.currency': search.currency } });
+  const rememberMarkets = (user, search) => users.updateOne({ _id: user._id }, { $set: { 'settings.vintedRegions': search.vintedRegions, 'settings.ebayRegions': search.ebayRegions, 'settings.facebookLocations': search.facebookLocations, 'settings.currency': search.currency } });
   const sameList = (a = [], b = []) => a.length === b.length && a.every((value, index) => value === b[index]);
   app.get('/api/rates', async (req, res) => res.json(await rates()));
   app.get('/api/searches', async (req, res) => res.json({ searches: (await searches.find({ userId: req.user._id }).sort({ createdAt: -1 }).limit(100).toArray()).map(publicSearch) }));
@@ -352,10 +354,11 @@ export async function createApp({ db, vault, appUrl = 'http://localhost:5173', s
     verifySources(input, req.user);
     const current = await searches.findOne(ownSearch(req));
     if (!current) throw failure(404, 'Search not found.');
-    // New words, marketplaces or countries bring in listings Scout hasn't seen; the next
-    // check files them quietly, like a new search, instead of alerting for each one.
+    // New words, marketplaces, countries or places bring in listings Scout hasn't seen;
+    // the next check files them quietly, like a new search, instead of alerting for each one.
     const before = { ...current, ...searchMarkets(current, req.user.settings) };
-    const widened = current.query !== input.query || !sameList(current.sources, input.sources) || !sameList(before.vintedRegions, input.vintedRegions) || !sameList(before.ebayRegions, input.ebayRegions);
+    const widened = current.query !== input.query || !sameList(current.sources, input.sources) || !sameList(before.vintedRegions, input.vintedRegions) || !sameList(before.ebayRegions, input.ebayRegions)
+      || !sameList(before.facebookLocations, input.facebookLocations);
     const search = await searches.findOneAndUpdate(ownSearch(req), { $set: { ...input, nextRunAt: new Date(), knownProductIds: {}, ...(widened && { initializedSources: [] }) }, $inc: { revision: 1 } }, { returnDocument: 'after' });
     if (!search) throw failure(404, 'Search not found.');
     await rememberMarkets(req.user, search);
@@ -382,7 +385,7 @@ export async function createApp({ db, vault, appUrl = 'http://localhost:5173', s
     res.json({ ok: true });
   });
   app.get('/api/matches', async (req, res) => {
-    const input = z.object({ source: z.enum(['vinted', 'ebay']).optional(), search: z.string().optional(), before: z.string().optional(), limit: z.coerce.number().int().min(1).max(60).default(24) }).parse(req.query);
+    const input = z.object({ source: z.enum(marketplaces).optional(), search: z.string().optional(), before: z.string().optional(), limit: z.coerce.number().int().min(1).max(60).default(24) }).parse(req.query);
     const filter = { userId: req.user._id };
     if (input.source) filter.source = input.source;
     if (input.search) filter.searchIds = objectId(input.search);

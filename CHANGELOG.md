@@ -6,6 +6,27 @@ All notable changes to this project are documented here. This project follows [K
 
 ### Added
 
+- **Facebook Marketplace** as a third marketplace, with no Facebook account. Scout reads
+  Marketplace's public search page (newest first, with the budget and age as Facebook's own
+  filters) and the listings the page carries; Meta has no search API. Each search covers up to
+  15 places from 230 towns and cities across the 23 countries: a **Whole country** switch
+  adds the fewest places whose 65 km circles reach most of that country's people, and
+  countries open to choose towns one by one, with a search that matches city or country names.
+  Places search by Facebook's own place IDs, taken from Wikidata or from the towns Facebook's
+  listings name, so cities Facebook doesn't know by name (Nice, Leipzig, Zaragoza) work
+  too. Every place was checked live to search where it says, and every search still refuses
+  results from more than 40 km away, since Facebook silently searches elsewhere for a link it
+  doesn't know. Listings must contain every word searched for, since Facebook pads results
+  with loosely related ones. A login wall, rate limiting, an outage or a changed page each gets
+  its own message, and a failing place is named while the others still report.
+- Facebook pages load four at a time, half a second apart, and the items and places of a scan
+  run together, so a 15-place search takes seconds. A search with many places and items is
+  checked less often than the account's interval (no more than one Facebook page every six
+  seconds on average), and the editor says how often.
+- A **Facebook** tab in Connections with the number of places per country and a connection
+  test, and a Facebook filter in Finds. Alerts say where a find is, for example “£55 on
+  Facebook near London”, and Telegram alerts include the seller's town.
+
 - **Get the app** in the top bar on phones and tablets (and **Install the app** at the top of
   the sidebar on computers), shown in the browser until Scout is installed on that device.
   Where the browser can install apps (Chrome, Edge, Samsung Internet) one tap opens its install
@@ -78,6 +99,14 @@ All notable changes to this project are documented here. This project follows [K
 - Fresh-clone configuration checks and generic public examples.
 
 ### Changed
+
+- Telegram and email alerts name the site the way phone alerts do (“Vinted UK”, “eBay
+  Germany”, “Facebook near Paris”) instead of its web address.
+- Messages the scanner writes for people, such as Facebook asking for a login, now reach the
+  search and Connections as written; other scanner errors stay generic so they can't leak
+  credentials.
+- A search's marketplaces (Vinted, eBay, Facebook) are scanned side by side instead of one after
+  another, so a scan takes as long as its slowest marketplace.
 
 - eBay uses the server's own `EBAY_CLIENT_ID` / `EBAY_CLIENT_SECRET` for every user. The eBay
   key fields, both proxy fields and the account-wide country pickers are gone from Connections;

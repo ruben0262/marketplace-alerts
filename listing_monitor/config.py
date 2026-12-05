@@ -87,6 +87,31 @@ class VintedConfig:
 
 
 @dataclass(slots=True)
+class FacebookPlace:
+    """A city Scout searches around. `link` is how Facebook Marketplace names it in its
+    links: "london", or a number for most smaller cities."""
+
+    id: str
+    link: str
+    name: str
+    latitude: float
+    longitude: float
+    currency: str
+
+
+@dataclass(slots=True)
+class FacebookConfig:
+    places: list[FacebookPlace] = field(default_factory=list)
+    # Facebook falls back to another city for a name it doesn't know; results from
+    # further than this from the chosen place are refused.
+    max_place_distance_km: float = 40.0
+    # Pages load side by side, a few at a time, with their starts spaced out.
+    request_spacing_seconds: float = 0.5
+    parallel_requests: int = 4
+    retry_cooldown_seconds: int = 900
+
+
+@dataclass(slots=True)
 class SearchConfig:
     name: str
     query: str

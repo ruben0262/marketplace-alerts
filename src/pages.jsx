@@ -63,7 +63,7 @@ function Workspace() {
       <Route path="connections" element={<Connections />} />
       <Route path="notifications" element={<Alerts />} />
       <Route path="support" element={<Support inApp />} />
-      <Route path="settings" element={['#vinted', '#ebay', '#telegram'].includes(location.hash) ? <Navigate replace to={`/app/connections?tab=${location.hash.slice(1)}`} /> : <Settings />} />
+      <Route path="settings" element={['#vinted', '#ebay', '#facebook', '#telegram'].includes(location.hash) ? <Navigate replace to={`/app/connections?tab=${location.hash.slice(1)}`} /> : <Settings />} />
       <Route path="*" element={<EmptyState title="This page doesn’t exist" text="It may have moved. Your searches and finds are safe." action="Go to Home" to="/app" />} />
     </Routes></Suspense></m.div></main>
     <nav aria-label="App navigation" className="tabbar">
@@ -178,7 +178,7 @@ function Finds() {
   return <>
     <PageHeader title="Finds" description="Every listing that matched your searches, newest first." />
     <div className="toolbar">
-      <Segmented label="Filter by marketplace" options={[['', 'All'], ['vinted', 'Vinted'], ['ebay', 'eBay']]} value={source} onChange={value => update('source', value)} />
+      <Segmented label="Filter by marketplace" options={[['', 'All'], ['vinted', 'Vinted'], ['ebay', 'eBay'], ['facebook', 'Facebook']]} value={source} onChange={value => update('source', value)} />
       <select className="select" aria-label="Filter by search" value={search} onChange={event => update('search', event.target.value)}><option value="">All searches</option>{saved.data?.searches.map(s => <option key={s._id} value={s._id}>{s.name}</option>)}</select>
     </div>
     <FindsFeed key={`${source}:${search}`} source={source} search={search} />
