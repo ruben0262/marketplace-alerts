@@ -35,17 +35,19 @@ function EmailAccount() {
 }
 
 function PasswordSettings() {
-  const action = useAction(), [open, setOpen] = useState(false), [recovery, setRecovery] = useState('');
-  const changePassword = e => { e.preventDefault(); const formElement = e.currentTarget; const form = Object.fromEntries(new FormData(formElement)); action.run(async () => {
-    if (form.password !== form.confirmPassword) throw new Error('Your new passwords do not match.');
+  const { user } = useSession(), action = useAction(), [open, setOpen] = useState(false), [recovery, setRecovery] = useState('');
+  const changePassword = e => { e.preventDefault(); const formElement = e.currentTarget; const form = Object.fromEntries(new FormData(formElement)); action.run(async notify => {
+    if (form.password !== form.confirmPassword) throw new Error('The two new passwords aren’t the same.');
     const result = await api('/password', { method: 'POST', body: { currentPassword: form.currentPassword, password: form.password } });
-    formElement.reset(); setOpen(false); setRecovery(result.recoveryKey);
+    formElement.reset(); setOpen(false);
+    // Only accounts that were given a recovery key get a new one.
+    if (result.recoveryKey) setRecovery(result.recoveryKey); else notify(result.message);
   }); };
   if (recovery) return <RecoveryKey value={recovery} onDone={() => setRecovery('')} />;
   return <div className="setting-row-block">
     <div className="setting-row">
       <span className="row-icon" aria-hidden="true"><KeyRound size={20} /></span>
-      <div className="row-text"><strong>Password</strong><small>Changing it signs out your other sessions and gives you a new recovery key.</small></div>
+      <div className="row-text"><strong>Password</strong><small>Changing it logs you out on your other devices{user.hasRecoveryKey ? ' and gives you a new recovery key' : ''}.</small></div>
       {!open && <button type="button" className="button secondary small" onClick={() => setOpen(true)}>Change password</button>}
     </div>
     {open && <form className="inline-form" onSubmit={changePassword}>

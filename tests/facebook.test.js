@@ -222,7 +222,7 @@ test('the worker scans Facebook, files its finds under Facebook and alerts in th
   assert.equal((await agent.get('/api/matches?source=ebay')).body.matches.length, 0);
   const alerts = (await agent.get('/api/notifications')).body.notifications;
   assert.equal(alerts.length, 1, 'the first scan was quiet; only the new listing alerts');
-  assert.deepEqual([alerts[0].source, alerts[0].title, alerts[0].searchName], ['facebook', 'Specialized road bike', 'Bikes']);
+  assert.deepEqual([alerts[0].source, alerts[0].title, alerts[0].searchName], ['facebook', 'Specialized road bike', 'road bike']);
 
   await due();
   const failing = createWorker({ db: env.db, vault: env.vault, scan: async ({ source }) => {

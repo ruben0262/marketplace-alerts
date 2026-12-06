@@ -32,18 +32,36 @@ async function openInstalledApp(page) {
   await app.close();
 }
 
-async function register(page, testInfo) {
-  const username = `browser_${testInfo.project.name}_${Date.now().toString(36)}`, email = `${username}@example.com`;
+// The newest link of a kind in the fixture's mailbox, such as verify-email or reset-password.
+async function mailedLink(page, email, kind) {
+  let link;
+  await expect.poll(async () => {
+    const mail = await (await page.request.get(`/__test/mailbox?email=${encodeURIComponent(email)}`)).json();
+    link = mail.map(message => message.text.match(new RegExp(`https?://\\S+/${kind}#\\S+`))?.[0]).filter(Boolean).at(-1);
+    return !!link;
+  }).toBe(true);
+  return link;
+}
+// Signing up sends a link; opening it confirms the email and signs in.
+async function signUp(page, email) {
   await page.goto('/signup');
   await page.getByLabel('Email', { exact: true }).fill(email);
   await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByLabel('Confirm password', { exact: true }).fill(password);
-  await page.getByRole('button', { name: 'Create your account' }).click();
-  await expect(page.getByRole('heading', { name: 'Keep a way back in.' })).toBeVisible();
-  const recoveryKey = await page.getByTestId('recovery-key').innerText();
-  await page.getByRole('button', { name: 'I’ve saved it. Continue' }).click();
+  await page.getByRole('button', { name: 'Create account', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Check your email' })).toBeVisible();
+}
+async function register(page, testInfo) {
+  const username = `browser_${testInfo.project.name}_${Date.now().toString(36)}`, email = `${username}@example.com`;
+  await signUp(page, email);
+  await page.goto(await mailedLink(page, email, 'verify-email'));
   await expect(home(page, username)).toBeVisible();
-  return { username, email, recoveryKey };
+  return { username, email };
+}
+async function logIn(page, email, secret = password) {
+  await page.getByLabel('Email', { exact: true }).fill(email);
+  await page.getByLabel('Password', { exact: true }).fill(secret);
+  await page.getByRole('button', { name: 'Log in', exact: true }).click();
 }
 const home = (page, username) => page.getByRole('heading', { level: 1, name: new RegExp(`^Good (morning|afternoon|evening), ${username}$`) });
 const toast = (page, text) => page.getByRole('status').filter({ hasText: text });
@@ -79,10 +97,9 @@ async function addTelegramChat(page, name, token, chat) {
   return destination;
 }
 
-async function createSearch(page, { name, query, existing = false }) {
+async function createSearch(page, { query, existing = false }) {
   await page.goto('/app/searches/new');
   await page.getByLabel('Search for', { exact: true }).fill(query);
-  if (name) await page.getByLabel('Search name', { exact: true }).fill(name);
   if (existing) await page.getByRole('switch', { name: 'Include existing matches in my first alerts' }).check();
   await page.getByRole('button', { name: 'Start scouting', exact: true }).click();
   await expect(toast(page, 'Search created. Scout is checking it now.')).toBeVisible();
@@ -128,23 +145,29 @@ const pushesTo = async (request, endpoint) => (await (await request.get('/__test
 test('landing page has a working primary action and stays within the viewport', async ({ page }) => {
   const errors = []; page.on('pageerror', e => errors.push(e.message));
   await page.goto('/');
-  await expect(page.getByRole('heading', { level: 1, name: 'The good ones don’t wait.' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Find it first.' })).toBeVisible();
+  await expect(page.getByText('Instant alerts for new listings on Vinted, eBay and Facebook Marketplace.', { exact: true })).toBeVisible();
   await page.keyboard.press('Tab');
   await expect(page.getByRole('link', { name: 'Skip to content' })).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('main')).toBeFocused();
-  await expect(page.getByRole('link', { name: 'Start your first search' })).toBeVisible();
+  const start = page.getByRole('main').getByRole('link', { name: 'Start free' }).first();
+  await expect(start).toBeVisible();
   await fitsViewport(page);
+  for (const name of ['Three steps. No more refreshing.', 'One search. All of Europe.', 'Questions? Answered.', 'Stop refreshing. Start finding.']) {
+    const heading = page.getByRole('heading', { level: 2, name });
+    await heading.scrollIntoViewIfNeeded();
+    await expect(heading).toBeVisible();
+  }
   await page.getByText('Do I need a Vinted, eBay or Facebook account?', { exact: true }).click();
-  await expect(page.getByText('No. Scout searches public listings on Vinted, eBay and Facebook Marketplace for you.', { exact: false })).toBeVisible();
+  await expect(page.getByText('No. Scout searches public listings for you, so there’s nothing to connect and no password to share.', { exact: true })).toBeVisible();
   await page.getByText('Which countries does Scout search?', { exact: true }).click();
-  await expect(page.getByText(/^Vinted in 23 countries\..*Eastern Europe: Poland, .* and Greece\. eBay in the United Kingdom, Germany, France, Italy, Spain and the Netherlands\. Facebook Marketplace around \d{3} cities in those countries, or a whole country at once\./)).toBeVisible();
-  await page.getByRole('heading', { name: 'Posted. Matched. In your pocket.' }).scrollIntoViewIfNeeded();
-  await expect(page.getByRole('heading', { name: 'Posted. Matched. In your pocket.' })).toBeVisible();
+  await expect(page.getByText(/^Vinted in 23 countries across the UK and Europe, eBay in the United Kingdom, Germany, France, Italy, Spain and the Netherlands, and Facebook Marketplace around \d{3} cities in those countries\.$/)).toBeVisible();
+  await fitsViewport(page);
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({ path: `test-results/landing-${test.info().project.name}.png`, fullPage: true });
-  await page.getByRole('link', { name: 'Start your first search' }).click();
-  await expect(page.getByRole('heading', { name: 'Create your account' })).toBeVisible();
+  await start.click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Create your account' })).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -167,10 +190,10 @@ test('home guides a new user, the logo stays inside the app, and an idea prefill
   await expect(page.getByLabel('Maximum price', { exact: true })).toHaveValue('60');
   await expect(page.getByRole('button', { name: /^Vinted/ })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'Start scouting', exact: true }).click();
-  await expect(page.getByRole('article', { name: 'Leather jacket', exact: true })).toBeVisible();
+  await expect(page.getByRole('article', { name: 'leather jacket', exact: true })).toBeVisible();
   await page.goto('/app');
   await expect(page.getByRole('region', { name: 'Finish setting up' })).toContainText('1 of 2 done');
-  await expect(page.getByRole('region', { name: 'Your searches' }).getByRole('link', { name: /Leather jacket/ })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Your searches' }).getByRole('link', { name: /^leather jacket/i })).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -180,7 +203,7 @@ test('a new user builds, edits, pauses, resumes and deletes a search, connects T
   await register(page, testInfo);
   await page.getByRole('link', { name: 'New search', exact: true }).click();
   await page.getByLabel('Search for', { exact: true }).fill('vintage adidas jacket');
-  await page.getByLabel('Search name', { exact: true }).fill('Weekend jacket');
+  await expect(page.getByLabel('Search name')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /^eBay\s*UK and 5 European sites/ })).toBeEnabled();
   await page.getByLabel('Maximum price', { exact: true }).fill('40');
   await page.getByText('More precise filters', { exact: true }).click();
@@ -189,22 +212,24 @@ test('a new user builds, edits, pauses, resumes and deletes a search, connects T
   if (onDesktop()) await expect(summary(page)).toContainText('Up to £40');
   await page.getByRole('button', { name: 'Start scouting' }).click();
   await expect(toast(page, 'Search created. Scout is checking it now.')).toBeVisible();
-  const card = page.getByRole('article', { name: 'Weekend jacket', exact: true });
+  const card = page.getByRole('article', { name: 'vintage adidas jacket', exact: true });
+  await expect(card.getByRole('heading', { name: /^vintage adidas jacket$/i })).toBeVisible();
   await expect(card).toContainText('Adidas');
   await expect(card).toContainText('Not XS, S');
-  const state = card.getByRole('switch', { name: 'Weekend jacket active' });
+  const state = card.getByRole('switch', { name: 'vintage adidas jacket active' });
   await expect(state).toBeChecked();
   await state.click();
   await expect(state).not.toBeChecked();
-  await expect(toast(page, 'Weekend jacket is paused.')).toBeVisible();
+  await expect(toast(page, '“vintage adidas jacket” is paused.')).toBeVisible();
   await state.click();
   await expect(state).toBeChecked();
-  await page.getByRole('link', { name: 'Edit Weekend jacket' }).click();
+  await page.getByRole('link', { name: 'Edit vintage adidas jacket' }).click();
   await expect(page.getByLabel('Maximum price', { exact: true })).toHaveValue('40');
-  await page.getByLabel('Search name', { exact: true }).fill('My track jacket');
+  await page.getByLabel('Search for', { exact: true }).fill('adidas track jacket');
   await page.getByRole('button', { name: 'Save search' }).click();
   await expect(toast(page, 'Search saved.')).toBeVisible();
-  await expect(page.getByRole('article', { name: 'My track jacket', exact: true }).getByText(/matches from \d+ listings/)).toBeVisible({ timeout: 20000 });
+  await expect(page.getByRole('article', { name: 'vintage adidas jacket', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('article', { name: 'adidas track jacket', exact: true }).getByText(/matches from \d+ listings/)).toBeVisible({ timeout: 20000 });
   await go(page, 'Finds');
   await expect(page.getByRole('heading', { name: 'Vintage Adidas track jacket', exact: true })).toBeVisible({ timeout: 20000 });
   await fitsViewport(page);
@@ -227,46 +252,85 @@ test('a new user builds, edits, pauses, resumes and deletes a search, connects T
   await expect(toast(page, 'Password recovery will use this private chat.')).toBeVisible();
 
   await go(page, 'Searches');
-  await page.getByRole('button', { name: 'Delete My track jacket' }).click();
-  const confirm = page.getByRole('dialog', { name: 'Delete “My track jacket”?' });
+  await page.getByRole('button', { name: 'Delete adidas track jacket' }).click();
+  const confirm = page.getByRole('dialog', { name: 'Delete “adidas track jacket”?' });
   await confirm.getByRole('button', { name: 'Keep search', exact: true }).click();
   await expect(confirm).toHaveCount(0);
-  await expect(page.getByRole('article', { name: 'My track jacket', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Delete My track jacket' }).click();
+  await expect(page.getByRole('article', { name: 'adidas track jacket', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Delete adidas track jacket' }).click();
   await confirm.getByRole('button', { name: 'Delete search', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'What’s on your wish list?' })).toBeVisible();
   expect(errors).toEqual([]);
 });
 
-test('recovery and password change work through the pages and old passwords stop working', async ({ page }, testInfo) => {
-  const { username, email, recoveryKey } = await register(page, testInfo);
-  await page.goto('/forgot-password');
-  await page.getByRole('button', { name: 'Use my recovery key instead' }).click();
-  await page.getByLabel('Email or username', { exact: true }).fill(email);
-  await page.getByLabel('Recovery key', { exact: true }).fill(recoveryKey);
-  await page.getByLabel('New password', { exact: true }).fill('RecoveryPassword123!');
-  await page.getByLabel('Confirm password', { exact: true }).fill('RecoveryPassword123!');
-  await page.getByRole('button', { name: 'Reset password', exact: true }).click();
-  await expect(page.getByTestId('recovery-key')).not.toHaveText(recoveryKey);
-  await page.getByRole('button', { name: 'I’ve saved it. Continue' }).click();
+test('a new account confirms its email before logging in, and a link from before logging in still opens', async ({ page }, testInfo) => {
+  const errors = []; page.on('pageerror', e => errors.push(e.message));
+  const username = `waiting_${testInfo.project.name}_${Date.now().toString(36)}`, email = `${username}@example.com`;
+  await signUp(page, email);
+  await expect(page.getByText(email, { exact: true })).toBeVisible();
+  await fitsViewport(page);
+  await page.screenshot({ path: `test-results/check-email-${testInfo.project.name}.png`, animations: 'disabled' });
+  // Logging in first explains what's missing and sends the link again.
+  await page.goto('/login');
+  await logIn(page, email);
+  await expect(page.getByRole('heading', { level: 1, name: 'Confirm your email first' })).toBeVisible();
+  await page.getByRole('button', { name: 'Send a new link', exact: true }).click();
+  await expect(toast(page, 'Sent. The newest link is in your inbox.')).toBeVisible();
+  const link = await mailedLink(page, email, 'verify-email');
+  await page.goto(link);
+  await expect(toast(page, 'Your email is confirmed.')).toBeVisible();
+  await expect(home(page, username)).toBeVisible();
+  await expect(page).toHaveURL(/\/app$/);
+  // A spent link says so, and offers a way on.
+  await (await openAccountMenu(page)).getByRole('button', { name: 'Log out', exact: true }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await page.goto(link);
+  await expect(page.getByRole('heading', { level: 1, name: 'That link didn’t work' })).toBeVisible();
+  // A page opened while logged out comes back after logging in.
+  await page.goto('/app/matches?source=ebay');
+  await expect(page.getByRole('heading', { level: 1, name: 'Log in' })).toBeVisible();
+  await logIn(page, email, 'not the password');
+  await expect(page.getByRole('alert')).toHaveText('Incorrect email or password.');
+  await logIn(page, email);
+  await expect(page.getByRole('heading', { level: 1, name: 'Finds' })).toBeVisible();
+  await expect(page).toHaveURL(/\/app\/matches\?source=ebay$/);
+  expect(errors).toEqual([]);
+});
+
+test('a password changed in settings replaces the old one at once', async ({ page }, testInfo) => {
+  const { username, email } = await register(page, testInfo);
   await go(page, 'Settings');
   await page.getByRole('button', { name: 'Change password', exact: true }).click();
-  await page.getByLabel('Current password', { exact: true }).fill('RecoveryPassword123!');
+  await page.getByLabel('Current password', { exact: true }).fill(password);
   await page.getByLabel('New password', { exact: true }).fill('ChangedPassword123!');
   await page.getByLabel('Confirm new password', { exact: true }).fill('ChangedPassword123!');
   await page.getByRole('button', { name: 'Save new password', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Keep a way back in.' })).toBeVisible();
-  await page.getByRole('button', { name: 'I’ve saved it. Continue' }).click();
+  await expect(toast(page, 'Password changed. Your other devices are signed out.')).toBeVisible();
   await (await openAccountMenu(page)).getByRole('button', { name: 'Log out', exact: true }).click();
   await expect(page).toHaveURL(/\/$/);
   await page.goto('/login');
-  await page.getByLabel('Email or username', { exact: true }).fill(email);
-  await page.getByLabel('Password', { exact: true }).fill(password);
-  await page.getByRole('button', { name: 'Log in', exact: true }).click();
-  await expect(page.getByRole('alert')).toHaveText('Incorrect email, username, or password.');
-  await page.getByLabel('Password', { exact: true }).fill('ChangedPassword123!');
-  await page.getByRole('button', { name: 'Log in', exact: true }).click();
+  await logIn(page, email);
+  await expect(page.getByRole('alert')).toHaveText('Incorrect email or password.');
+  await logIn(page, email, 'ChangedPassword123!');
   await expect(home(page, username)).toBeVisible();
+});
+
+test.describe('after an update', () => {
+  // Requests that pass through a service worker can't be intercepted; Scout's only passes
+  // page loads on, so without it the page asks the server for its files just the same.
+  test.use({ serviceWorkers: 'block' });
+  test('replaces the app’s files, an open page reloads into the new version instead of going blank', async ({ page }, testInfo) => {
+    await register(page, testInfo);
+    // The files of the version this page started with are gone from the server.
+    let missing = 0;
+    await page.route(/\/assets\/settings-[\w-]+\.js$/, route => { missing++; return route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"Not found."}' }); }, { times: 1 });
+    const reloaded = page.waitForEvent('load');
+    await go(page, 'Settings');
+    await reloaded;
+    await expect(page.getByRole('heading', { level: 1, name: 'Settings', exact: true })).toBeVisible();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    expect(missing).toBe(1);
+  });
 });
 
 test('eBay works with the server’s keys, with nothing to set up and no proxy fields', async ({ page }, testInfo) => {
@@ -340,12 +404,12 @@ test('a search looks for several items in chosen regions and countries, with its
     await expect(summary(page)).toContainText('2 eBay sites');
   }
   await page.getByRole('button', { name: 'Start scouting', exact: true }).click();
-  const card = page.getByRole('article', { name: 'Leather jacket, bomber jacket', exact: true });
-  await expect(card).toContainText('leather jacket, bomber jacket');
+  // Repeated words are searched once, and the search is named by what is left.
+  const card = page.getByRole('article', { name: 'leather jacket, bomber jacket', exact: true });
   await expect(card).toContainText('Eastern Europe and 12 more countries · 2 eBay sites');
   await expect(card).toContainText('Up to £50');
 
-  await page.getByRole('link', { name: 'Edit Leather jacket, bomber jacket' }).click();
+  await page.getByRole('link', { name: 'Edit leather jacket, bomber jacket' }).click();
   await expect(country('France')).toHaveAttribute('aria-checked', 'false');
   await expect(region('Eastern Europe')).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByLabel('Currency', { exact: true })).toHaveValue('GBP');
@@ -459,10 +523,10 @@ test('a Facebook Marketplace search covers whole countries or chosen cities, wit
   await page.getByRole('button', { name: 'Start scouting', exact: true }).click();
   await expect(toast(page, 'Search created. Scout is checking it now.')).toBeVisible();
 
-  const card = page.getByRole('article', { name: 'Road bike, bike frame', exact: true });
+  const card = page.getByRole('article', { name: 'road bike, bike frame', exact: true });
   await expect(card).toContainText(`Facebook around ${where}`);
   await expect(card.getByRole('img', { name: 'Facebook Marketplace' })).toBeVisible();
-  await page.getByRole('link', { name: 'Edit Road bike, bike frame' }).click();
+  await page.getByRole('link', { name: 'Edit road bike, bike frame' }).click();
   await expect(chosen).toHaveCount(british + kept.length);
   await expect(uk).toHaveAttribute('aria-checked', 'true');
   // The next search starts from the same places.
@@ -518,21 +582,20 @@ test('a user routes a search to multiple private destinations, changes the selec
 
   await page.goto('/app/searches/new');
   await page.getByLabel('Search for', { exact: true }).fill('adidas trainers');
-  await page.getByLabel('Search name', { exact: true }).fill('Trainer alerts');
   await expect(page.getByRole('checkbox', { name: 'My phone', exact: true })).not.toBeChecked();
   await expect(page.getByRole('checkbox', { name: 'Team finds', exact: true })).not.toBeChecked();
   await page.getByRole('checkbox', { name: 'My phone', exact: true }).check();
   await page.getByRole('checkbox', { name: 'Team finds', exact: true }).check();
   if (onDesktop()) await expect(summary(page)).toContainText('Scout app, My phone, Team finds');
   await page.getByRole('button', { name: 'Start scouting', exact: true }).click();
-  await expect(routes(page, 'Trainer alerts')).toHaveText(['Scout app', 'My phone', 'Team finds']);
-  await page.getByRole('link', { name: 'Edit Trainer alerts', exact: true }).click();
+  await expect(routes(page, 'adidas trainers')).toHaveText(['Scout app', 'My phone', 'Team finds']);
+  await page.getByRole('link', { name: 'Edit adidas trainers', exact: true }).click();
   await page.reload();
   await expect(page.getByRole('checkbox', { name: 'My phone', exact: true })).toBeChecked();
   await expect(page.getByRole('checkbox', { name: 'Team finds', exact: true })).toBeChecked();
   await page.getByRole('checkbox', { name: 'Team finds', exact: true }).uncheck();
   await page.getByRole('button', { name: 'Save search', exact: true }).click();
-  await expect(routes(page, 'Trainer alerts')).toHaveText(['Scout app', 'My phone']);
+  await expect(routes(page, 'adidas trainers')).toHaveText(['Scout app', 'My phone']);
 
   await connections(page, 'Telegram');
   const phone = page.getByRole('article', { name: 'My phone', exact: true });
@@ -549,8 +612,8 @@ test('a user routes a search to multiple private destinations, changes the selec
   await expect(page.getByLabel('Password recovery destination', { exact: true })).toHaveCount(0);
   await expect(page.getByText('Use your recovery key. Add and test a private Telegram chat', { exact: false })).toBeVisible();
   await go(page, 'Searches');
-  await expect(routes(page, 'Trainer alerts')).toHaveText(['Scout app']);
-  await page.getByRole('link', { name: 'Edit Trainer alerts', exact: true }).click();
+  await expect(routes(page, 'adidas trainers')).toHaveText(['Scout app']);
+  await page.getByRole('link', { name: 'Edit adidas trainers', exact: true }).click();
   await expect(page.getByRole('checkbox', { name: 'My phone', exact: true })).toHaveCount(0);
   await expect(page.getByRole('checkbox', { name: 'Team finds', exact: true })).not.toBeChecked();
   expect(errors).toEqual([]);
@@ -589,17 +652,16 @@ test('notification switches and the account theme persist, messages fade on thei
 
   await page.goto('/app/searches/new');
   await expect(page.getByRole('switch', { name: 'In-app notifications' })).toBeChecked();
-  await expect(page.getByRole('switch', { name: 'Email alerts' })).toBeDisabled();
+  await expect(page.getByRole('switch', { name: 'Email alerts' })).not.toBeChecked();
   if (onDesktop()) await expect(summary(page)).toContainText('Telegram and email alerts are paused');
   await page.getByLabel('Search for', { exact: true }).fill('adidas jacket');
-  await page.getByLabel('Search name', { exact: true }).fill('Fresh jacket notifications');
   await page.getByRole('switch', { name: 'Include existing matches in my first alerts' }).check();
   await page.getByRole('button', { name: 'Start scouting', exact: true }).click();
   await expect(page.getByText(/matches from \d+ listings/)).toBeVisible({ timeout: 20000 });
   await go(page, 'Alerts');
   const notification = page.getByRole('article', { name: 'Vintage Adidas track jacket', exact: true });
   await expect(notification).toBeVisible({ timeout: 20000 });
-  await expect(notification).toContainText('£28 on Vinted for Fresh jacket notifications');
+  await expect(notification).toContainText('£28 on Vinted for adidas jacket');
   await expect(notification.getByLabel('Unread', { exact: true })).toBeVisible();
   await page.screenshot({ path: `test-results/alerts-dark-${testInfo.project.name}.png`, fullPage: true, animations: 'disabled' });
   await notification.getByRole('button', { name: 'Mark as read', exact: true }).click();
@@ -610,6 +672,7 @@ test('notification switches and the account theme persist, messages fade on thei
   await expect(notification.getByLabel('Read', { exact: true })).toBeAttached();
   await expect(notification.getByRole('button', { name: 'Mark as read', exact: true })).toHaveCount(0);
   await (await openAccountMenu(page)).getByRole('button', { name: 'Log out', exact: true }).click();
+  await expect(page).toHaveURL(/\/$/);
   await register(page, testInfo);
   await go(page, 'Alerts');
   await expect(page.getByRole('heading', { name: 'You’re all caught up.', exact: true })).toBeVisible();
@@ -620,17 +683,8 @@ test('notification switches and the account theme persist, messages fade on thei
   expect(errors).toEqual([]);
 });
 
-test('email verification unlocks optional email alerts without changing the default in-app channel', async ({ page }, testInfo) => {
-  const { email } = await register(page, testInfo);
-  await page.goto('/app/searches/new');
-  await expect(page.getByRole('switch', { name: 'Email alerts' })).toBeDisabled();
-  const messages = await (await page.request.get(`/__test/mailbox?email=${encodeURIComponent(email)}`)).json();
-  const verification = messages.find(message => message.subject === 'Verify your Scout email');
-  expect(verification).toBeTruthy();
-  const link = verification.text.match(/http[^\s]+\/verify-email#[^\s]+/)[0];
-  await page.goto(link);
-  await page.getByRole('button', { name: 'Verify email', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Email verified.', exact: true })).toBeVisible();
+test('an email confirmed at sign-up offers optional email alerts without changing the default in-app channel', async ({ page }, testInfo) => {
+  await register(page, testInfo);
   await page.goto('/app/settings');
   await expect(page.getByText('Verified', { exact: true })).toBeVisible();
   await page.goto('/app/searches/new');
@@ -641,11 +695,10 @@ test('email verification unlocks optional email alerts without changing the defa
   await fitsViewport(page);
   await expect(page.getByRole('switch', { name: 'In-app notifications' })).toBeChecked();
   await page.getByLabel('Search for', { exact: true }).fill('jacket');
-  await page.getByLabel('Search name', { exact: true }).fill('Email jacket alerts');
   await emailAlerts.check();
   await page.getByRole('button', { name: 'Start scouting', exact: true }).click();
-  await expect(routes(page, 'Email jacket alerts')).toHaveText(['Scout app', 'Email']);
-  await page.getByRole('link', { name: 'Edit Email jacket alerts', exact: true }).click();
+  await expect(routes(page, 'jacket')).toHaveText(['Scout app', 'Email']);
+  await page.getByRole('link', { name: 'Edit jacket', exact: true }).click();
   await expect(emailAlerts).toBeChecked();
   await expect(page.getByRole('switch', { name: 'In-app notifications' })).toBeChecked();
 });
@@ -668,10 +721,10 @@ test('turning on notifications subscribes this device, and new finds arrive as p
   await expect(toast(page, 'Test notification sent.')).toBeVisible();
   await expect.poll(() => pushesTo(request, endpoint)).toHaveLength(1);
 
-  await createSearch(page, { name: 'Browser delivery', query: 'vintage adidas jacket', existing: true });
+  await createSearch(page, { query: 'vintage adidas jacket', existing: true });
   await go(page, 'Alerts');
   await expect(page.getByRole('article', { name: 'Vintage Adidas track jacket', exact: true })).toBeVisible({ timeout: 20000 });
-  const expected = { title: 'Vintage Adidas track jacket', body: '£28 on Vinted for Browser delivery' };
+  const expected = { title: 'Vintage Adidas track jacket', body: '£28 on Vinted for vintage adidas jacket' };
   await expect.poll(() => pushesTo(request, endpoint), { timeout: 20000 }).toContainEqual(expected);
   await expect.poll(() => page.evaluate(() => window.browserAlerts), { timeout: 20000 }).toEqual([expected]);
   await page.getByRole('button', { name: 'Mark all as read', exact: true }).click();
@@ -857,7 +910,7 @@ test('a failed theme save keeps the theme on this device and offers a retry that
 test('mark all as read handles a failed request and persists a successful retry', async ({ page }, testInfo) => {
   test.setTimeout(60000);
   await register(page, testInfo);
-  await createSearch(page, { name: 'Read all test', query: 'jacket', existing: true });
+  await createSearch(page, { query: 'jacket', existing: true });
   await expect(page.getByText(/matches from \d+ listings/)).toBeVisible({ timeout: 20000 });
   await go(page, 'Alerts');
   const item = page.getByRole('article', { name: 'Vintage Adidas track jacket', exact: true });
@@ -875,38 +928,42 @@ test('mark all as read handles a failed request and persists a successful retry'
   await expect(page.getByRole('button', { name: 'Mark all as read', exact: true })).toHaveCount(0);
 });
 
-test('a forgotten password can be reset from its email and the old password no longer works', async ({ page, request }, testInfo) => {
+test('a forgotten password is reset by an emailed link that works once and logs out every other device', async ({ page, browser }, testInfo) => {
   const { email, username } = await register(page, testInfo);
-  await page.goto('/forgot-password');
-  await page.getByLabel('Email or username', { exact: true }).fill(email);
-  await page.getByRole('button', { name: 'Send reset link', exact: true }).click();
-  await expect(toast(page, 'instructions are on their way')).toBeVisible();
-  const mail = await (await request.get(`/__test/mailbox?email=${encodeURIComponent(email)}`)).json();
-  const reset = mail.find(message => message.subject === 'Reset your Scout password');
-  expect(reset).toBeTruthy();
-  const link = reset.text.match(/http[^\s]+\/reset-password#[^\s]+/)[0];
-  await page.goto(link);
-  await page.getByLabel('New password', { exact: true }).fill('FreshEmailPassword123!');
-  await page.getByLabel('Confirm password', { exact: true }).fill('FreshEmailPassword123!');
-  await page.getByRole('button', { name: 'Reset password', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Keep a way back in.' })).toBeVisible();
-  await page.getByRole('button', { name: 'I’ve saved it. Continue' }).click();
-  const account = page.getByRole('button', { name: 'Account menu', exact: true });
-  await expect(account).toContainText(username);
-  await (await openAccountMenu(page)).getByRole('button', { name: 'Log out', exact: true }).click();
-  await page.goto('/login');
-  await page.getByLabel('Email or username', { exact: true }).fill(email);
-  await page.getByLabel('Password', { exact: true }).fill(password);
-  await page.getByRole('button', { name: 'Log in', exact: true }).click();
-  await expect(page.getByRole('alert')).toHaveText('Incorrect email, username, or password.');
-  await page.getByLabel('Password', { exact: true }).fill('FreshEmailPassword123!');
-  await page.getByRole('button', { name: 'Log in', exact: true }).click();
-  await expect(home(page, username)).toBeVisible();
-  await page.goto(link);
-  await page.getByLabel('New password', { exact: true }).fill('AnotherPassword123!');
-  await page.getByLabel('Confirm password', { exact: true }).fill('AnotherPassword123!');
-  await page.getByRole('button', { name: 'Reset password', exact: true }).click();
-  await expect(page.getByRole('alert')).toHaveText('This recovery key or reset link is invalid or expired.');
+  // Another device, where the email is opened.
+  const phone = await browser.newContext({ baseURL: testInfo.project.use.baseURL });
+  const other = await phone.newPage();
+  await other.goto('/login');
+  await other.getByRole('link', { name: 'Forgot password?', exact: true }).click();
+  await expect(other.getByRole('heading', { level: 1, name: 'Reset your password' })).toBeVisible();
+  await other.getByLabel('Email', { exact: true }).fill(email);
+  await other.getByRole('button', { name: 'Send reset link', exact: true }).click();
+  await expect(other.getByRole('heading', { level: 1, name: 'Check your email' })).toBeVisible();
+  const link = await mailedLink(other, email, 'reset-password');
+  await other.goto(link);
+  await expect(other.getByRole('heading', { level: 1, name: 'Choose a new password' })).toBeVisible();
+  await other.getByLabel('New password', { exact: true }).fill('FreshEmailPassword123!');
+  await other.getByLabel('Confirm new password', { exact: true }).fill('FreshEmailPassword123!');
+  await other.getByRole('button', { name: 'Save new password', exact: true }).click();
+  await expect(toast(other, 'Password changed. You’re logged in.')).toBeVisible();
+  await expect(home(other, username)).toBeVisible();
+  await expect(other).toHaveURL(/\/app$/);
+
+  // The first device was logged out, and the old password no longer works there.
+  await page.goto('/app/settings');
+  await expect(page.getByRole('heading', { level: 1, name: 'Log in' })).toBeVisible();
+  await logIn(page, email);
+  await expect(page.getByRole('alert')).toHaveText('Incorrect email or password.');
+  await logIn(page, email, 'FreshEmailPassword123!');
+  await expect(page.getByRole('heading', { level: 1, name: 'Settings', exact: true })).toBeVisible();
+
+  // The link is spent.
+  await other.goto(link);
+  await other.getByLabel('New password', { exact: true }).fill('AnotherPassword123!');
+  await other.getByLabel('Confirm new password', { exact: true }).fill('AnotherPassword123!');
+  await other.getByRole('button', { name: 'Save new password', exact: true }).click();
+  await expect(other.getByRole('alert')).toHaveText('This reset link has expired or was already used. Ask for a new one.');
+  await phone.close();
 });
 
 test('public support retains the message after a lost response and delivers a retry only once', async ({ page, request }, testInfo) => {

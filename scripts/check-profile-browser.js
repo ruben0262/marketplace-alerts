@@ -53,14 +53,14 @@ try {
     try {
       stage = 'profile login';
       await page.goto(`${origin}/login`);
-      await page.getByLabel('Email or username', { exact: true }).fill(identifier);
+      await page.getByLabel('Email', { exact: true }).fill(identifier);
       await page.getByLabel('Password', { exact: true }).fill(password);
       await page.getByRole('button', { name: 'Log in', exact: true }).click();
       await expect(page).toHaveURL(`${origin}/app`);
       const response = await page.request.get(`${origin}/api/me`);
       if (response.status() !== 200) throw new Error('Authentication failed');
       const { user } = await response.json();
-      await expect(page.getByRole('heading', { name: `Hey, ${user.email?.split('@')[0] || user.username}.`, exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { level: 1, name: `${user.email?.split('@')[0] || user.username}`, exact: false })).toBeVisible();
       await screenshot('profile');
 
       stage = 'saved searches';

@@ -1,7 +1,7 @@
 {
   "name": "Scout · Marketplace alerts",
   "short_name": "Scout",
-  "description": "Saved Vinted and eBay searches that alert you the moment something new matches.",
+  "description": "Instant alerts for new listings on Vinted, eBay and Facebook Marketplace.",
   "id": "/app",
   "start_url": "/app?source=pwa",
   "scope": "/",

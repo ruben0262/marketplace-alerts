@@ -4,7 +4,8 @@ import { m } from 'framer-motion';
 import { House, Search, Plus, ShoppingBag, Bell, Plug, Check, BellRing, ChevronRight, ArrowRight } from 'lucide-react';
 import { useSession, displayName } from './session';
 import { api, useResource, useAction } from './api';
-import { BrandLogo, Logo, Loading, LoadError, PageHeader, SectionHeader, EmptyState, MatchCard, Segmented, Status, relative, fade } from './ui';
+import { BrandLogo, Logo, Loading, LoadError, PageHeader, SectionHeader, EmptyState, MatchCard, Segmented, Status, ErrorBoundary, relative, fade } from './ui';
+import { whereShort } from './markets';
 import { Searches, SearchEditor, searchHealth } from './searches';
 import Alerts, { NotificationsProvider, useNotifications, openInstallHelp } from './notifications';
 import { InstallSheet, GetAppButton, useAppPresence } from './install';
@@ -54,7 +55,7 @@ function Workspace() {
         <AccountMenu placement="down" />
       </div>
     </header>
-    <main id="main" tabIndex={-1} className="main"><m.div key={location.pathname} {...fade}><Suspense fallback={<Loading />}><Routes>
+    <main id="main" tabIndex={-1} className="main"><m.div key={location.pathname} {...fade}><ErrorBoundary inline resetKey={location.pathname}><Suspense fallback={<Loading />}><Routes>
       <Route index element={<Home />} />
       <Route path="searches" element={<Searches />} />
       <Route path="searches/new" element={<SearchEditor />} />
@@ -65,7 +66,7 @@ function Workspace() {
       <Route path="support" element={<Support inApp />} />
       <Route path="settings" element={['#vinted', '#ebay', '#facebook', '#telegram'].includes(location.hash) ? <Navigate replace to={`/app/connections?tab=${location.hash.slice(1)}`} /> : <Settings />} />
       <Route path="*" element={<EmptyState title="This page doesn’t exist" text="It may have moved. Your searches and finds are safe." action="Go to Home" to="/app" />} />
-    </Routes></Suspense></m.div></main>
+    </Routes></Suspense></ErrorBoundary></m.div></main>
     <nav aria-label="App navigation" className="tabbar">
       {tabs.map(item => <NavLink key={item.to} to={item.to} end={item.end || item.create} className={item.create ? 'tab-create' : ''} aria-label={item.name}>
         <span className="tab-icon"><item.icon size={item.create ? 24 : 22} aria-hidden="true" /></span><span className="tab-label">{item.label}</span>
@@ -143,7 +144,7 @@ function SearchRow({ search }) {
   const health = searchHealth(search);
   return <Link className="search-row" to={`/app/searches/${search._id}/edit`}>
     <span className="search-row-sources">{search.sources.map(source => <BrandLogo key={source} source={source} />)}</span>
-    <span className="search-row-text"><strong>{search.name}</strong><small>{search.query}</small></span>
+    <span className="search-row-text"><strong className="search-title">{search.name}</strong><small>{whereShort(search)}</small></span>
     <Status tone={health.tone}>{health.short}</Status>
     <ChevronRight className="search-row-chevron" size={18} aria-hidden="true" />
   </Link>;

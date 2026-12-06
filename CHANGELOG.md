@@ -6,6 +6,22 @@ All notable changes to this project are documented here. This project follows [K
 
 ### Added
 
+- **Sign-up confirmed by email.** A new account confirms its address before it can log in, and
+  the link signs it in. Signing up again, or with an address that already has an account, gives
+  the same answer, so the form never reveals who uses Scout; the owner of an existing account
+  is emailed a login and reset link instead. The latest sign-up for an unconfirmed address sets
+  its password, the last five links all work for a day (iPhone Mail shows the oldest email of a
+  thread first), and **Send a new link** (`POST /api/auth/resend`) sends another. A server
+  without email still signs up at once and gives a recovery key.
+- **Forgot password** emails a link that works once, for an hour. It logs in on the device that
+  opens it, logs out every other device, and confirms an address that was still waiting.
+  Accounts made with a recovery key can still use it from the same page.
+- Saving a search with fewer countries, places or marketplaces, or a tighter budget, clears the
+  finds it collected outside them, with their alerts and queued deliveries. A find that another
+  search also matched stays for that search. The editor warns before saving and the toast says
+  how many finds were removed. Prices are compared at the day's exchange rates; finds without a
+  price or a known site are kept.
+
 - **Facebook Marketplace** as a third marketplace, with no Facebook account. Scout reads
   Marketplace's public search page (newest first, with the budget and age as Facebook's own
   filters) and the listings the page carries; Meta has no search API. Each search covers up to
@@ -100,6 +116,21 @@ All notable changes to this project are documented here. This project follows [K
 
 ### Changed
 
+- A search is named by what it looks for. The **Search name** field is gone; existing searches
+  take their search words as their name once, on startup, and a `name` sent by an older copy
+  of the app is ignored.
+- New sign-in pages: Log in, Create account, Reset password, Choose a new password and Check
+  your email. A wrong password says “Incorrect email or password.”; an account still waiting for
+  its link is told so and can send a new one. Email accounts no longer get a recovery key, and
+  changing their password doesn't create one.
+- Sessions last 30 days from the last visit (renewed at most once a day) instead of 7 days from
+  logging in.
+- A shorter landing page: large two-part titles with the second part highlighted, one line on
+  what Scout does, three steps, the coverage map and six questions. The pill badges are gone;
+  what they said is in the tagline and the questions.
+- Pause and resume messages quote the search's name, and the page description and app manifest
+  mention Facebook Marketplace.
+
 - Telegram and email alerts name the site the way phone alerts do (“Vinted UK”, “eBay
   Germany”, “Facebook near Paris”) instead of its web address.
 - Messages the scanner writes for people, such as Facebook asking for a login, now reach the
@@ -133,6 +164,18 @@ All notable changes to this project are documented here. This project follows [K
 - Marketplace results are processed newest-first, with deeper backfill controlled by page settings.
 - Renamed the public project and command to Marketplace Alerts.
 - Simplified the repository and consolidated usage guidance into the README.
+
+### Fixed
+
+- After a deploy, a page opened before it reloads once into the new version instead of going
+  blank when it needs part of the app that has changed. Any other error while showing a page
+  shows a message with **Reload** instead of a blank screen.
+- Logging in returns to the page that asked for it, such as an alert opened from a
+  notification, instead of Home.
+- A request sent before logging in and answered after it no longer logs the new session out.
+- A page opened in the background, such as the installed app resumed from the Home Screen,
+  loads its data at once instead of waiting for the next refresh.
+- Logging out of the installed app opens the login page instead of the website's front page.
 
 ## [0.1.0] - 2026-07-20
 

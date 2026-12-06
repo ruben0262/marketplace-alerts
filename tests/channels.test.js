@@ -28,16 +28,18 @@ async function addSearch(account, changes = {}) {
   assert.equal(result.status, 201, JSON.stringify(result.body));
   return result.body.search;
 }
-async function emailSignup(address) {
-  const agent = request.agent(env.app);
-  const result = await send(agent, 'post', '/auth/signup', { email: address, password: testPassword });
-  assert.equal(result.status, 201);
-  return { agent, ...result.body, user: result.body.user };
-}
+const latestLink = page => mail.at(-1).text.match(new RegExp(`${page}#([^\\s]+)`))[1];
 async function verifyLatestEmail(agent) {
-  const token = mail.at(-1).text.match(/verify-email#([^\s]+)/)[1];
+  const token = latestLink('verify-email');
   assert.equal((await send(agent, 'post', '/auth/verify-email', { token })).status, 200);
   return token;
+}
+// Signs up by email and opens the link, as a new user does: the link signs the agent in.
+async function emailSignup(address) {
+  const agent = request.agent(env.app);
+  assert.equal((await send(agent, 'post', '/auth/signup', { email: address, password: testPassword })).status, 202);
+  await verifyLatestEmail(agent);
+  return { agent, user: (await agent.get('/api/me')).body.user };
 }
 const due = () => env.db.collection('searches').updateMany({}, { $set: { nextRunAt: new Date(0) } });
 const retry = () => env.db.collection('deliveries').updateMany({ state: 'pending' }, { $set: { retryAt: new Date(0) } });
@@ -151,45 +153,54 @@ test('only an explicitly selected verified private Telegram chat can receive pas
 });
 
 test('email-only signup, verification, login and recovery work without requiring a username', async () => {
-  const account = await emailSignup('Alice@Example.com');
-  assert.equal(account.user.email, 'alice@example.com'); assert.equal(account.user.emailVerified, false); assert.equal(account.verificationSent, true);
-  assert.equal(account.user.settings.browserNotifications, true); assert.equal(account.user.settings.theme, 'light');
-  assert.equal((await send(account.agent, 'post', '/searches', { name: 'Email', query: 'jacket', emailAlerts: true })).status, 400);
-  const verificationToken = await verifyLatestEmail(account.agent);
-  assert.equal((await send(account.agent, 'post', '/auth/verify-email', { token: verificationToken })).status, 400);
-  assert.equal((await account.agent.get('/api/me')).body.user.emailVerified, true);
+  const agent = request.agent(env.app);
+  const signup = await send(agent, 'post', '/auth/signup', { email: 'Alice@Example.com', password: testPassword });
+  assert.equal(signup.status, 202); assert.equal(signup.body.user, undefined);
+  assert.equal(mail.at(-1).to, 'alice@example.com');
+  assert.equal((await send(agent, 'post', '/auth/login', { email: 'alice@example.com', password: testPassword })).status, 403);
+  const verificationToken = await verifyLatestEmail(agent);
+  assert.equal((await send(agent, 'post', '/auth/verify-email', { token: verificationToken })).status, 400);
+  const { user } = (await agent.get('/api/me')).body;
+  assert.equal(user.email, 'alice@example.com'); assert.equal(user.emailVerified, true); assert.equal(user.hasRecoveryKey, false);
+  assert.equal(user.settings.browserNotifications, true); assert.equal(user.settings.theme, 'light');
+  const account = { agent };
   await addSearch(account, { emailAlerts: true });
-  await send(account.agent, 'post', '/auth/logout');
-  assert.equal((await send(account.agent, 'post', '/auth/login', { email: 'ALICE@example.com', password: testPassword })).status, 200);
-  const unknown = await send(account.agent, 'post', '/auth/forgot', { email: 'missing@example.com' });
-  const forgot = await send(account.agent, 'post', '/auth/forgot', { email: 'alice@example.com' }); assert.deepEqual(unknown.body, forgot.body);
-  const resetToken = mail.at(-1).text.match(/reset-password#([^\s]+)/)[1];
-  assert.equal((await send(account.agent, 'post', '/auth/reset', { resetToken, password: 'ResetPassword123!' })).status, 200);
-  assert.equal((await send(account.agent, 'post', '/auth/login', { email: 'alice@example.com', password: testPassword })).status, 401);
-  assert.equal((await send(account.agent, 'post', '/auth/login', { email: 'alice@example.com', password: 'ResetPassword123!' })).status, 200);
+  await send(agent, 'post', '/auth/logout');
+  assert.equal((await send(agent, 'post', '/auth/login', { email: 'ALICE@example.com', password: testPassword })).status, 200);
+  const unknown = await send(agent, 'post', '/auth/forgot', { email: 'missing@example.com' });
+  const forgot = await send(agent, 'post', '/auth/forgot', { email: 'alice@example.com' }); assert.deepEqual(unknown.body, forgot.body);
+  assert.equal((await send(agent, 'post', '/auth/reset', { resetToken: latestLink('reset-password'), password: 'ResetPassword123!' })).status, 200);
+  assert.equal((await send(agent, 'post', '/auth/login', { email: 'alice@example.com', password: testPassword })).status, 401);
+  assert.equal((await send(agent, 'post', '/auth/login', { email: 'alice@example.com', password: 'ResetPassword123!' })).status, 200);
 });
 
-test('email recovery keys work, email updates require a password, and verification is tied to the current address', async () => {
+test('email updates require a password, and email alerts wait until the new address is confirmed', async () => {
   const account = await emailSignup('first@example.com');
-  const oldToken = mail.at(-1).text.match(/verify-email#([^\s]+)/)[1];
   assert.equal((await send(account.agent, 'patch', '/email', { email: 'new@example.com', currentPassword: 'wrong' })).status, 400);
-  assert.equal((await send(account.agent, 'patch', '/email', { email: 'new@example.com', currentPassword: testPassword })).status, 200);
-  assert.equal((await send(account.agent, 'post', '/auth/verify-email', { token: oldToken })).status, 400);
-  assert.equal((await send(request.agent(env.app), 'post', '/auth/reset', { email: 'new@example.com', recoveryKey: account.recoveryKey, password: 'RecoveredPassword123!' })).status, 200);
+  const changed = await send(account.agent, 'patch', '/email', { email: 'new@example.com', currentPassword: testPassword });
+  assert.equal(changed.status, 200); assert.equal(changed.body.user.emailVerified, false); assert.equal(mail.at(-1).to, 'new@example.com');
+  assert.equal((await send(account.agent, 'post', '/searches', { query: 'jacket', emailAlerts: true })).status, 400);
+  // A link sent to an earlier address confirms nothing once the address has changed again.
+  const earlier = latestLink('verify-email');
+  await send(account.agent, 'patch', '/email', { email: 'third@example.com', currentPassword: testPassword });
+  assert.equal((await send(account.agent, 'post', '/auth/verify-email', { token: earlier })).status, 400);
+  await verifyLatestEmail(account.agent);
+  assert.equal((await account.agent.get('/api/me')).body.user.email, 'third@example.com');
+  await addSearch(account, { emailAlerts: true });
 });
 
-test('a server without SMTP reports unavailability without claiming to send verification or exposing tokens', async () => {
+test('a server without SMTP signs up at once with a recovery key, and says email is unavailable without exposing tokens', async () => {
   const app = await createApp({ db: env.db, vault: env.vault });
   const agent = request.agent(app);
   const result = await send(agent, 'post', '/auth/signup', { email: 'no_smtp@example.com', password: testPassword });
-  assert.equal(result.status, 201); assert.equal(result.body.verificationSent, false); assert.equal(result.body.user.emailDeliveryAvailable, false);
+  assert.equal(result.status, 201); assert.ok(result.body.recoveryKey); assert.equal(result.body.user.emailDeliveryAvailable, false);
   assert.equal(result.body.verificationToken, undefined);
   assert.equal((await send(agent, 'post', '/email/verification')).status, 503);
-  assert.equal((await send(agent, 'post', '/searches', { name: 'Mail', query: 'jacket', emailAlerts: true })).status, 400);
+  assert.equal((await send(agent, 'post', '/searches', { query: 'jacket', emailAlerts: true })).status, 400);
 });
 
 test('email and Telegram delivery retry independently and in-app notifications stay private and deduplicated', async () => {
-  const account = await emailSignup('alerts@example.com'); await verifyLatestEmail(account.agent);
+  const account = await emailSignup('alerts@example.com');
   const other = await signup(env.app, 'notification_outsider');
   const bot = await addBot(account, 'Bot', '101');
   await addSearch(account, { telegramBotIds: [bot], emailAlerts: true });
@@ -241,31 +252,39 @@ test('the legacy Telegram profile migration preserves routing and sent/seeded hi
   assert.equal((await account.agent.get('/api/notifications')).body.unreadCount, 1);
 });
 
-test('verification and recovery links expire, replacement links revoke old ones, and password changes revoke reset links', async () => {
+test('confirmation links expire and stop working once one is used, a newer reset link replaces the older, and a password change revokes reset links', async () => {
   const account = await emailSignup('lifecycle@example.com');
   const userId = new ObjectId(account.user.id);
-  const oldVerification = mail.at(-1).text.match(/verify-email#([^\s]+)/)[1];
+  const verify = token => send(account.agent, 'post', '/auth/verify-email', { token });
+  await send(account.agent, 'patch', '/email', { email: 'renamed@example.com', currentPassword: testPassword });
+  const first = latestLink('verify-email');
   await send(account.agent, 'post', '/email/verification');
-  assert.equal((await send(account.agent, 'post', '/auth/verify-email', { token: oldVerification })).status, 400);
-  const expired = mail.at(-1).text.match(/verify-email#([^\s]+)/)[1];
+  const second = latestLink('verify-email');
+  assert.notEqual(first, second);
+  // An older link still works (iPhone Mail shows the oldest email of a thread first); once one is used, none do.
+  assert.equal((await verify(first)).status, 200);
+  assert.equal((await verify(second)).status, 400);
+  await send(account.agent, 'patch', '/email', { email: 'later@example.com', currentPassword: testPassword });
+  const late = latestLink('verify-email');
   await env.db.collection('users').updateOne({ _id: userId }, { $set: { emailVerificationExpiresAt: new Date(0) } });
-  assert.equal((await send(account.agent, 'post', '/auth/verify-email', { token: expired })).status, 400);
+  assert.equal((await verify(late)).status, 400);
   await send(account.agent, 'post', '/email/verification'); await verifyLatestEmail(account.agent);
-  await send(account.agent, 'post', '/auth/forgot', { email: account.user.email });
-  const oldReset = mail.at(-1).text.match(/reset-password#([^\s]+)/)[1];
-  await send(account.agent, 'post', '/auth/forgot', { email: account.user.email });
-  const newReset = mail.at(-1).text.match(/reset-password#([^\s]+)/)[1];
+  const address = 'later@example.com';
+  await send(account.agent, 'post', '/auth/forgot', { email: address });
+  const oldReset = latestLink('reset-password');
+  await send(account.agent, 'post', '/auth/forgot', { email: address });
+  const newReset = latestLink('reset-password');
   assert.equal((await send(account.agent, 'post', '/auth/reset', { resetToken: oldReset, password: testPassword })).status, 400);
   await env.db.collection('users').updateOne({ _id: userId }, { $set: { resetExpiresAt: new Date(0) } });
   assert.equal((await send(account.agent, 'post', '/auth/reset', { resetToken: newReset, password: testPassword })).status, 400);
-  await send(account.agent, 'post', '/auth/forgot', { email: account.user.email });
-  const revoked = mail.at(-1).text.match(/reset-password#([^\s]+)/)[1];
+  await send(account.agent, 'post', '/auth/forgot', { email: address });
+  const revoked = latestLink('reset-password');
   assert.equal((await send(account.agent, 'post', '/password', { currentPassword: testPassword, password: 'ChangedPassword123!' })).status, 200);
   assert.equal((await send(account.agent, 'post', '/auth/reset', { resetToken: revoked, password: testPassword })).status, 400);
 });
 
 test('changing an email cancels queued mail without replaying old products at the new address', async () => {
-  const account = await emailSignup('old_alerts@example.com'); await verifyLatestEmail(account.agent);
+  const account = await emailSignup('old_alerts@example.com');
   await addSearch(account, { emailAlerts: true });
   let rows = [product('old')]; const delivered = [];
   const worker = createWorker({ db: env.db, vault: env.vault, scan: async () => ({ items: rows, scanned: rows.length }), sendEmail: async message => delivered.push(message) });

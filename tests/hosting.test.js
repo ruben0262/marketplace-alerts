@@ -43,10 +43,12 @@ test('onboarding behind the HTTPS tunnel uses secure cookies and the public doma
   const env = await setup({ appUrl: origin, secureCookies: true, trustProxy: true, sendEmail: async message => { mail.push(message); } });
   const post = (path, body) => request(env.app).post(`/api${path}`).set({ Host: '127.0.0.1:3000', Origin: origin, 'X-Forwarded-Host': 'scout.rubenlekli.com', 'X-Forwarded-Proto': 'https', 'X-Requested-With': 'marketplace-alerts' }).send(body);
   try {
-    const signup = await post('/auth/signup', { email: 'onboarding@example.com', password: testPassword });
-    assert.equal(signup.status, 201);
-    assert.match(signup.headers['set-cookie'][0], /HttpOnly; Secure; SameSite=Lax/);
+    assert.equal((await post('/auth/signup', { email: 'onboarding@example.com', password: testPassword })).status, 202);
     assert.ok(mail[0].text.includes(`${origin}/verify-email#`));
+    // Opening the link signs in, with a cookie only HTTPS carries.
+    const verified = await post('/auth/verify-email', { token: mail[0].text.match(/verify-email#(\S+)/)[1] });
+    assert.equal(verified.status, 200);
+    assert.match(verified.headers['set-cookie'][0], /HttpOnly; Secure; SameSite=Lax/);
     assert.equal((await post('/auth/forgot', { email: 'onboarding@example.com' })).status, 200);
     assert.ok(mail[1].text.includes(`${origin}/reset-password#`));
   } finally { await env.close(); }

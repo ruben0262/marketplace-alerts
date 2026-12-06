@@ -111,8 +111,8 @@ Latest finds                               See all   Latest finds      See all
 [img][img][img][img][img][img]   ← 6 across ≥1024    [img] [img] [im→  swipe
  £28   £45   £30  …                                   £28   £45
 Your searches                               Manage   Your searches      Manage
-┌ [Vinted] Weekend jacket  vintage jacket  ✓ Active ›┐ ┌[V] Weekend jacket   › ┐
-├ [Vinted] Film camera     35mm film…      ✓ Active ›┤ │    ✓ Active           │
+┌ [Vinted] Vintage jacket   Vinted UK      ✓ Active ›┐ ┌[V] Vintage jacket   › ┐
+├ [Vinted] 35mm film camera Vinted UK, …   ✓ Active ›┤ │    ✓ Active           │
 └───────────────────────────────────────────────────┘ └───────────────────────┘
 ```
 
@@ -124,14 +124,15 @@ A new account with no searches sees **Start with an idea** (three photo cards th
 DESKTOP (2 columns)                                 PHONE (1 column)
 My searches                          [＋ New search]  My searches
 ┌──────────────────────────┐ ┌──────────────────────┐ ┌──────────────────────┐
-│ Weekend jacket   Active ●━│ │ Film camera  Paused ━○│ │ Weekend jacket  ●━   │
-│ vintage jacket           │ │ 35mm film camera     │ │ vintage jacket       │
+│ Vintage jacket   Active ●━│ │ 35mm film camera Paused━○│ │ Vintage jacket  ●━   │
 │ [Vinted] £ Up to 50 ⏱ 24h │ │ [Vinted] £ Up to 100 │ │ [V] Up to 50  24h    │
 │ Alerts 🔔 Scout app ✈ Me  │ │ Alerts 🔔 Scout app   │ │ 🔔 Scout app  ✈ Me    │
 │ ✓ 3 matches from 42 · 2m │ │ ○ Paused             │ │ ✓ 3 matches · 2m ago │
 │ ▢ See finds     ↻  ✎  🗑  │ │ ▢ See finds   ↻ ✎ 🗑 │ │ See finds    ↻ ✎ 🗑  │
 └──────────────────────────┘ └──────────────────────┘ └──────────────────────┘
 ```
+
+A search is named by what it looks for, exactly as typed; the card shows it with a capital first letter (CSS only), and messages quote it: “vintage jacket” is paused.
 
 ### New / edit search
 
@@ -142,8 +143,8 @@ New search                                           New search
 ┌ What are you looking for? ───────┐ ┌ (phone mock) ┐ ┌ What are you looking for┐
 │ Search for [jacket, bomber jack…]│ │ Scout   now  │ │ [jacket, bomber jacket] │
 │ Separate items with commas…      │ │ Jacket       │ │ 2 items: (jacket)(bomb…)│
-│ 2 items: (jacket) (bomber jacket)│ │ Under £50 on │ │ [Weekend jacket       ] │
-│ Search name [Weekend jacket    ] │ │ Vinted for … │ └─────────────────────────┘
+│ 2 items: (jacket) (bomber jacket)│ │ Under £50 on │ └─────────────────────────┘
+│                                  │ │ Vinted for … │
 └──────────────────────────────────┘ ├──────────────┤ ┌ Where should Scout look ┐
 ┌ Where should Scout look? ────────┐ │ Items      2 │ │ [Vinted ✓]              │
 │ [Vinted ✓ 23 countries] [eBay ○] │ │ Where  Vinted│ │ [eBay ○]                │
@@ -171,8 +172,11 @@ New search                                           New search
 │ ✈ Telegram chats  [☑ My phone]   │                   │ ✈ [☑ My phone]          │
 │ Include existing matches    ━○   │                   │ Include existing   ━○   │
 └──────────────────────────────────┘                   └─────────────────────────┘
-                 [Cancel] [Start scouting]             [Cancel] [Start scouting]
+  ▲ When editing: “Saving removes this search's finds from the places you took out.”
+                 [Cancel] [Save search]                [Cancel] [Save search]
 ```
+
+There is no name field: the words in **Search for** are the search's name. When an edit narrows where a search looks (countries, places, marketplaces) or its budget, a note in the warning colour above the buttons says which finds saving will clear, and the toast after saving says how many went.
 
 The map's tiles are placed by `tile: [column, row]` in `shared/markets.js`, so adding a country there adds it to the map, the region switches, Connections and the landing page. The currency follows the chosen countries (their one shared currency, otherwise pounds when the UK is included, otherwise euros) until someone picks one. New searches start from the last search's countries and currency.
 
@@ -184,7 +188,7 @@ Alerts                                   [✓✓ Mark all as read]
 Today
 ┌──────────────────────────────────────────────────────────────┐
 │ ● [img] Levi's trucker jacket                 Just now    ✓  │  ← unread: dot, bold, ✓ button
-│         £30 on Vinted for Weekend jacket                     │
+│         £30 on Vinted for vintage jacket                     │
 ├──────────────────────────────────────────────────────────────┤
 │   [img] Olympus Trip 35 with case             2 h ago        │  ← read
 │         £60 on Vinted for Film camera                        │
@@ -248,30 +252,44 @@ Your account      ┌ Notifications ───────────┐  ┌ No
                   └──────────────────────────┘
 ```
 
+### Account pages
+
+`/login`, `/signup`, `/forgot-password`, `/reset-password` and `/verify-email` share one layout: on desktop a dark panel of example finds on the left and a 400px card on the right; on phones the card alone. Each page has one heading, one short line under it, one form and one primary button, then a single text link to the other page.
+
+```
+Log in                              Create your account              Check your email
+Welcome back. Your searches…        Free, and ready in a minute.     ✉ We sent a link to sam@…
+[Email          ]                   [Email           ]               Open it to finish creating
+[Password       ]  Forgot password? [Password        ] At least 10   your account.
+[      Log in      ]                [Confirm password]               Nothing there after a minute?
+New to Scout? Create an account     [ Create account ]               [ Send a new link ]
+                                    Already have an account? Log in  Use a different email
+```
+
+After a form is sent, **Check your email** replaces it and its heading takes focus. Logging in to an account that isn't confirmed shows the same screen titled **Confirm your email first**. The confirmation link signs in and opens Home with “Your email is confirmed.”; a spent or expired link says **That link didn't work** and offers a new one. **Choose a new password** says up front that other devices will be logged out. Errors use the form's alert line: “Incorrect email or password.”, “The two passwords aren't the same.”
+
 ### Landing page
 
+Every title is two beats on two lines, the second in the accent colour. Each section has one line under its title; details live in the questions. There are no pill badges or tick lists.
+
 ```
-DESKTOP (≥1024)                                          PHONE (<640)
-[scout.] How it works · Where it looks · Questions [☾][Log in][Get started]   [scout.] [Log in][Get started]
-┌───────────────────────────────┐    ┌──────────┐          ● Vinted across Europe…
-│ ● Vinted across Europe, and eBay│ ┌─┤ Saturday │          The good ones
-│ The good ones                  │ │ │   9:41   │          don't wait.
-│ don't wait.                    │ │ │          │          Lead paragraph
-│ Lead paragraph                 │ (◉ Watching 3) │          [Start your first search →]
-│ [Start your first search →] [See how it works] │          [See how it works        ]
-│ ✓ No account needed ✓ Alerts…  │   │ [notice] │          ✓ …  ✓ …
-└───────────────────────────────┘    │ [notice] │          (phone, 9:16.8)
-                                     └──────────┘          (◉ Watching 3 searches)
-[Vinted 23 countries] [eBay 6 sites] [🔔 Your alerts]        [Vinted] / [eBay] / [Alerts] stacked
-How it works: 3 step cards (editor · radar · notice)        steps stacked; tablet 2 + 1
-Where it looks: copy + regions + currency │ country map     copy, then map
-Made for the hunt: 3 × 2 feature cards                      1 column; tablet 2
-A good eye: 3 example search cards                          sideways scroll, 80% cards
-Good to know: heading (sticky) │ questions                  heading, then questions
-[◉ Less refreshing. More finding.          Start scouting]  card, stacked
+DESKTOP (≥1024)                                            PHONE (<640)
+[scout.]  How it works · Questions        [☾][Log in][Start free]   [scout.] [Log in][Start free]
+┌──────────────────────────────────┐   ┌──────────┐         Find it
+│ Find it                          │   │ Saturday │         first.            (h1, up to 132px)
+│ first.            (accent)       │   │   9:41   │         Instant alerts for new listings
+│ Instant alerts for new listings  │   │ [notice] │         on Vinted, eBay and Facebook…
+│ on Vinted, eBay and Facebook…    │   │ [notice] │         Tell Scout what you're after…
+│ Tell Scout what you're after…    │   │ [notice] │         [Start free →] [How it works]
+│ [Start free →] [How it works]    │   └──────────┘         (phone)
+└──────────────────────────────────┘
+Three steps. / No more refreshing.   3 step cards (editor · radar · notice)    stacked
+One search. / All of Europe.         one line │ country map                  line, then map
+Questions? / Answered.               6 questions                             same
+Stop refreshing. / Start finding.    dark closing card, one button           same
 ```
 
-Tablets (640–1023) keep the phone below the hero copy and widen the grids. Example figures on the landing page (prices, conversions, "Watching 3 searches") are illustrative and use the same wording as real alerts, for example "€45 (≈ £39) on Vinted France for Weekend jacket".
+Tablets (640–1023) keep the phone below the hero copy and widen the grids. Example figures on the landing page (prices, conversions) are illustrative and use the same wording as real alerts, for example "€45 (≈ £39) on Vinted France".
 
 ## Checking changes
 

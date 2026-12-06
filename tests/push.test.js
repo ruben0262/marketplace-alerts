@@ -38,12 +38,12 @@ test('a browser subscribes once, can be replaced, and unsubscribes', async () =>
 
 test('new matches are pushed with price and photo, and expired devices are removed', async () => {
   await send(account.agent, 'post', '/push/subscriptions', subscription());
-  await send(account.agent, 'post', '/searches', { name: 'Cameras', query: 'leica', notifyExisting: true });
+  await send(account.agent, 'post', '/searches', { query: 'leica', notifyExisting: true });
   const scout = worker();
   await scout.scanNext();
   assert.equal(await scout.deliverPushNext(), true);
   assert.equal(pushes.length, 1);
-  assert.deepEqual({ ...pushes[0].payload, tag: 'tag' }, { title: 'Leica M6', body: '£850 on Vinted for Cameras', tag: 'tag', url: 'https://www.vinted.co.uk/items/1', image: 'https://images.vinted.net/1.jpg' });
+  assert.deepEqual({ ...pushes[0].payload, tag: 'tag' }, { title: 'Leica M6', body: '£850 on Vinted for leica', tag: 'tag', url: 'https://www.vinted.co.uk/items/1', image: 'https://images.vinted.net/1.jpg' });
   assert.equal((await env.db.collection('notifications').findOne({})).pushState, 'sent');
   assert.equal(await scout.deliverPushNext(), false);
   await env.db.collection('notifications').updateMany({}, { $set: { pushState: 'pending', pushRetryAt: new Date(0) } });

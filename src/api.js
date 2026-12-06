@@ -1,13 +1,24 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useToast } from './toast';
 
+// Each sign-in starts a new session here. A request sent before it, such as the check
+// for a session made as the page opened, can't sign out the account that just arrived.
+let session = 0;
 export async function api(path, options = {}) {
-  const response = await fetch(`/api${path}`, { ...options, credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'marketplace-alerts', ...options.headers }, body: options.body === undefined ? undefined : JSON.stringify(options.body) });
+  const sentIn = session;
+  let response;
+  try {
+    response = await fetch(`/api${path}`, { ...options, credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'marketplace-alerts', ...options.headers }, body: options.body === undefined ? undefined : JSON.stringify(options.body) });
+  } catch (error) {
+    if (error.name === 'AbortError') throw error;
+    throw Object.assign(new Error('Scout can’t be reached. Check your connection and try again.'), { status: 0 });
+  }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    if (response.status === 401 && path !== '/auth/login') window.dispatchEvent(new Event('scout-session-expired'));
-    throw Object.assign(new Error(data.error || data.message || 'The request failed. Please try again.'), { status: response.status });
+    if (response.status === 401 && !path.startsWith('/auth/') && sentIn === session) window.dispatchEvent(new Event('scout-session-expired'));
+    throw Object.assign(new Error(data.error || data.message || 'Something went wrong. Please try again.'), { status: response.status, reason: data.reason });
   }
+  if (path.startsWith('/auth/') && data.user) session++;
   return data;
 }
 
@@ -19,16 +30,18 @@ export function useResource(path, interval = 0) {
     let alive = true;
     const controller = new AbortController();
     setState(current => ({ data: revision && current.data ? current.data : null, error: '', loading: !(revision && current.data) }));
-    const load = async () => {
-      if (document.hidden) return;
+    // The first load always runs; repeats wait while the page is hidden. A page opened in
+    // the background, as an installed app can be, would otherwise never load at all.
+    const load = async (repeat = false) => {
+      if (repeat && document.hidden) return;
       try {
         const data = await api(path, { signal: controller.signal });
         if (alive) setState({ data, error: '', loading: false });
       } catch (e) { if (alive && e.name !== 'AbortError') setState(s => ({ ...s, error: e.message, loading: false })); }
     };
     load();
-    const timer = interval && setInterval(load, interval);
-    const visible = () => { if (!document.hidden) load(); };
+    const timer = interval && setInterval(() => load(true), interval);
+    const visible = () => { if (!document.hidden) load(true); };
     if (interval) document.addEventListener('visibilitychange', visible);
     return () => { alive = false; controller.abort(); clearInterval(timer); document.removeEventListener('visibilitychange', visible); };
   }, [path, revision, interval]);

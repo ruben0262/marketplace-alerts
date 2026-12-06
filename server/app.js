@@ -14,11 +14,16 @@ import { isSameOriginRequest } from './origins.js';
 import { migrateTelegramAccounts, migrateTelegramUser, telegramMigration, newBot, findBot, botSecrets, publicBot } from './telegram-bots.js';
 import { cancelDeliveries } from './deliveries.js';
 import { pushKeys, createPushSender, subscriptionSchema, MAX_SUBSCRIPTIONS } from './push.js';
-import { marketplaces } from '../shared/markets.js';
+import { marketplaces, listedWithin, pricedWithin } from '../shared/markets.js';
 
-const failure = (status, message) => Object.assign(new Error(message), { status });
+// `reason` tells the app which screen to show for an error, such as "unverified".
+const failure = (status, message, reason) => Object.assign(new Error(message), { status, ...(reason && { reason }) });
 const objectId = id => { if (!/^[a-f\d]{24}$/i.test(id)) throw failure(404, 'Not found.'); return new ObjectId(id); };
-const SESSION_AGE = 7 * 86400000;
+// Sessions last 30 days from the last time Scout was opened, renewed at most once a day,
+// so the installed app only asks to log in again after a month away.
+const SESSION_AGE = 30 * 86400000, SESSION_RENEW = 86400000;
+const VERIFY_AGE = 86400000, RESET_AGE = 3600000;
+const checkInbox = { verify: true, message: 'Check your email for a link to finish signing up.' };
 
 // eBay searches use the server's own keys (EBAY_CLIENT_ID / EBAY_CLIENT_SECRET), so
 // nobody has to create an eBay developer account.
@@ -79,52 +84,117 @@ export async function createApp({ db, vault, appUrl = 'http://localhost:5173', s
     await sessions.insertOne({ _id: digest(raw), userId: user._id, version: user.authVersion || 0, expiresAt: new Date(Date.now() + SESSION_AGE) });
     res.cookie('scout_session', raw, cookieOptions);
   }
+  // Signing in on a browser that holds another session ends that one first.
+  async function replaceSession(req, user, res) {
+    if (typeof req.cookies.scout_session === 'string') await sessions.deleteOne({ _id: digest(req.cookies.scout_session) });
+    await startSession(user, res);
+  }
   async function authenticate(req, res, next) {
     const raw = req.cookies.scout_session;
     const session = typeof raw === 'string' && raw.length < 128 && await sessions.findOne({ _id: digest(raw), expiresAt: { $gt: new Date() } });
     const user = session && await users.findOne({ _id: session.userId });
     if (!user || (user.authVersion || 0) !== session.version) throw failure(401, 'Please log in to continue.');
+    if (session.expiresAt.getTime() - Date.now() < SESSION_AGE - SESSION_RENEW) {
+      await sessions.updateOne({ _id: session._id }, { $set: { expiresAt: new Date(Date.now() + SESSION_AGE) } });
+      res.cookie('scout_session', raw, cookieOptions);
+    }
     req.user = await migrateTelegramUser(db, user);
     next();
   }
 
   app.get('/api/health', async (req, res) => { await db.command({ ping: 1 }); res.json({ ok: true }); });
   app.get('/api/meta', (req, res) => res.json({ regions, emailDeliveryAvailable: !!sendEmail, ebayAvailable }));
+  const newAccount = fields => ({ _id: new ObjectId(), authVersion: 0, settings: defaults(), secrets: {}, connections: {}, telegramBots: [], telegramMigration, recoveryTelegramBotId: null, createdAt: new Date(), ...fields });
+  const handleFor = address => `${address.split('@')[0].replace(/[^a-z0-9_]/g, '').slice(0, 18) || 'scout'}_${token().replace(/[^a-z0-9]/gi, '').slice(0, 8).toLowerCase()}`;
+  async function mail(user, message, event) {
+    try { await sendEmail({ to: user.email, ...message }); return true; }
+    catch (error) { logger.warn(event, { errorName: error.name }); return false; }
+  }
+  // Each new link is added to the last five, and all of them work for a day from the newest:
+  // iPhone Mail threads these emails oldest first, so an older link is often the one opened.
   async function sendVerification(user) {
     if (!sendEmail || !user.email) return false;
-    const verificationToken = token();
-    const updated = await users.updateOne({ _id: user._id, email: user.email }, { $set: { emailVerificationHash: digest(verificationToken), emailVerificationExpiresAt: new Date(Date.now() + 86400000) } });
+    const verificationToken = token(), link = `${origin}/verify-email#${verificationToken}`;
+    const updated = await users.updateOne({ _id: user._id, email: user.email }, { $push: { emailVerificationHashes: { $each: [digest(verificationToken)], $slice: -5 } }, $set: { emailVerificationExpiresAt: new Date(Date.now() + VERIFY_AGE) } });
     if (!updated.matchedCount) return false;
-    try {
-      await sendEmail({ to: user.email, subject: 'Verify your Scout email', text: `Verify your email to receive marketplace alerts:\n${origin}/verify-email#${verificationToken}\nThis link expires in 24 hours. If you did not request it, ignore this message.` });
-      return true;
-    } catch (error) { logger.warn('email.verification_failed', { errorName: error.name }); return false; }
+    return mail(user, user.pendingVerification
+      ? { subject: 'Confirm your email for Scout', text: `Welcome to Scout.\n\nConfirm your email to finish creating your account:\n${link}\n\nThe link works for 24 hours. If you didn’t sign up for Scout, you can ignore this email.` }
+      : { subject: 'Verify your Scout email', text: `Verify your email to get Scout alerts in your inbox:\n${link}\n\nThe link works for 24 hours. If you didn’t ask for it, you can ignore this email.` }, 'email.verification_failed');
   }
+  // A one-hour reset link, by email or the account's private Telegram chat. Null if the
+  // account changed meanwhile. `channel` says whether opening it proves the inbox is theirs.
+  async function issueReset(user, channel, conditions = {}) {
+    const resetToken = token();
+    const updated = await users.updateOne({ _id: user._id, email: user.email ?? null, passwordHash: user.passwordHash, ...conditions }, { $set: { resetHash: digest(resetToken), resetExpiresAt: new Date(Date.now() + RESET_AGE), resetChannel: channel } });
+    return updated.matchedCount ? resetToken : null;
+  }
+  // Someone signed up with an address that already has an account: tell its owner how to get in.
+  async function sendAlreadyRegistered(user) {
+    const resetToken = await issueReset(user, 'email');
+    if (!resetToken) return false;
+    return mail(user, { subject: 'You already have a Scout account', text: `Someone, hopefully you, tried to create a Scout account with this email. It already has one.\n\nLog in: ${origin}/login\n\nForgot your password? Choose a new one here (the link works for an hour):\n${origin}/reset-password#${resetToken}\n\nIf this wasn’t you, you can ignore this email. Nothing has changed.` }, 'email.existing_account_failed');
+  }
+  // With email set up, a new account waits for its owner to open the link sent to it, and
+  // signing up gives the same answer whether or not the address already has an account.
+  // Without email, signing up signs in at once and gives a recovery key instead.
   app.post('/api/auth/signup', authLimit, async (req, res) => {
     const input = z.object({ email: email.optional(), username: username.optional(), password }).strict().refine(v => v.email || v.username, 'Enter your email address.').parse(req.body);
-    const recoveryKey = token();
-    const handle = input.username || `${input.email.split('@')[0].replace(/[^a-z0-9_]/g, '').slice(0, 18) || 'scout'}_${token().replace(/[^a-z0-9]/gi, '').slice(0, 8).toLowerCase()}`;
-    const user = { _id: new ObjectId(), username: handle, ...(input.email && { email: input.email }), passwordHash: await hashPassword(input.password), recoveryHash: digest(recoveryKey), authVersion: 0, settings: defaults(), secrets: {}, connections: {}, telegramBots: [], telegramMigration, recoveryTelegramBotId: null, createdAt: new Date() };
-    try { await users.insertOne(user); } catch (e) { if (e.code === 11000) throw failure(409, input.email ? 'An account with those details already exists. Try logging in or recovering your password.' : 'That username is already taken.'); throw e; }
-    await startSession(user, res);
-    const verificationSent = await sendVerification(user);
-    res.status(201).json({ user: safeUser(user), recoveryKey, verificationSent });
+    // An email address is confirmed before its account can log in. Without email on the
+    // server, or for an account named only by a username (nothing to confirm), the account
+    // starts at once and is given a recovery key instead.
+    if (!sendEmail || !input.email) {
+      const recoveryKey = token();
+      const user = newAccount({ username: input.username || handleFor(input.email), ...(input.email && { email: input.email }), passwordHash: await hashPassword(input.password), recoveryHash: digest(recoveryKey) });
+      try { await users.insertOne(user); } catch (e) { if (e.code === 11000) throw failure(409, input.email ? 'An account with this email already exists. Log in, or reset your password.' : 'That username is already taken.'); throw e; }
+      await startSession(user, res);
+      return res.status(201).json({ user: safeUser(user), recoveryKey });
+    }
+    await limit(`signup:${digest(input.email)}`, 5, 3600000);
+    const passwordHash = await hashPassword(input.password);
+    let user = newAccount({ username: handleFor(input.email), email: input.email, passwordHash, pendingVerification: true });
+    try { await users.insertOne(user); }
+    catch (error) {
+      if (error.code !== 11000) throw error;
+      // Whoever signs up for an unconfirmed address last sets its password, so a stranger who
+      // used somebody's address first is left with nothing once its owner confirms it.
+      user = await users.findOneAndUpdate({ email: input.email, pendingVerification: true }, { $set: { passwordHash } }, { returnDocument: 'after' });
+      if (!user) {
+        const existing = await users.findOne({ email: input.email });
+        if (existing && !await sendAlreadyRegistered(existing)) throw failure(502, 'We couldn’t send the email. Please try again in a minute.');
+        return res.status(202).json(checkInbox);
+      }
+    }
+    if (!await sendVerification(user)) throw failure(502, 'We couldn’t send the email. Please try again in a minute.');
+    res.status(202).json(checkInbox);
+  });
+  app.post('/api/auth/resend', authLimit, async (req, res) => {
+    const input = z.object({ email }).strict().parse(req.body);
+    if (!sendEmail) throw failure(503, 'Email isn’t set up on this server.');
+    await limit(`resend:${digest(input.email)}`, 3, 3600000);
+    const user = await users.findOne({ email: input.email });
+    if (user?.pendingVerification) await sendVerification(user);
+    else if (user) await sendAlreadyRegistered(user);
+    res.status(202).json(checkInbox);
   });
   app.post('/api/auth/login', authLimit, async (req, res) => {
-    const input = z.object({ email: email.optional(), username: z.string().trim().min(1).max(254).optional(), password: z.string().min(1).max(128) }).strict().refine(v => v.email || v.username, 'Enter your email or username.').parse(req.body);
+    const input = z.object({ email: email.optional(), username: z.string().trim().min(1).max(254).optional(), password: z.string().min(1).max(128) }).strict().refine(v => v.email || v.username, 'Enter your email.').parse(req.body);
     const identifier = (input.email || input.username).toLowerCase();
     const user = await users.findOne(identifier.includes('@') ? { email: identifier } : { username: identifier });
     const valid = await verifyPassword(input.password, user?.passwordHash || dummyHash);
-    if (!user || !valid) throw failure(401, 'Incorrect email, username, or password.');
-    if (req.cookies.scout_session) await sessions.deleteOne({ _id: digest(req.cookies.scout_session) });
-    await startSession(user, res);
+    if (!user || !valid) throw failure(401, 'Incorrect email or password.');
+    if (user.pendingVerification) throw failure(403, 'Confirm your email to finish signing up. The link is in your inbox.', 'unverified');
+    await replaceSession(req, user, res);
     res.json({ user: safeUser(user) });
   });
+  // Opening the link proves the inbox is theirs, so it also signs them in.
   app.post('/api/auth/verify-email', authLimit, async (req, res) => {
     const input = z.object({ token: z.string().min(20).max(128) }).strict().parse(req.body);
-    const user = await users.findOneAndUpdate({ emailVerificationHash: digest(input.token), emailVerificationExpiresAt: { $gt: new Date() } }, { $set: { emailVerifiedAt: new Date() }, $unset: { emailVerificationHash: '', emailVerificationExpiresAt: '' } }, { returnDocument: 'after' });
-    if (!user) throw failure(400, 'This verification link is invalid or expired.');
-    res.json({ message: 'Your email is verified. You can now choose email alerts on a search.' });
+    // emailVerificationHash held the one link of versions before 2026-12; it lasts a day.
+    const hash = digest(input.token);
+    const user = await users.findOneAndUpdate({ $or: [{ emailVerificationHashes: hash }, { emailVerificationHash: hash }], emailVerificationExpiresAt: { $gt: new Date() } }, { $set: { emailVerifiedAt: new Date() }, $unset: { emailVerificationHashes: '', emailVerificationHash: '', emailVerificationExpiresAt: '', pendingVerification: '' } }, { returnDocument: 'after' });
+    if (!user) throw failure(400, 'This link has expired or was already used.');
+    await replaceSession(req, user, res);
+    res.json({ user: safeUser(user) });
   });
   app.post('/api/auth/logout', async (req, res) => {
     if (typeof req.cookies.scout_session === 'string') await sessions.deleteOne({ _id: digest(req.cookies.scout_session) });
@@ -132,34 +202,44 @@ export async function createApp({ db, vault, appUrl = 'http://localhost:5173', s
     res.json({ ok: true });
   });
   app.post('/api/auth/forgot', authLimit, async (req, res) => {
-    const input = z.object({ email: email.optional(), username: username.optional() }).strict().refine(v => v.email || v.username, 'Enter your email or username.').parse(req.body);
+    const input = z.object({ email: email.optional(), username: username.optional() }).strict().refine(v => v.email || v.username, 'Enter your email.').parse(req.body);
     const user = await users.findOne(input.email ? { email: input.email } : { username: input.username });
     const recoveryBot = user && findBot(user, user.recoveryTelegramBotId);
     const canEmail = user?.email && sendEmail;
     const canTelegram = recoveryBot?.connection?.ok && recoveryBot.connection.chatType === 'private';
     if (canEmail || canTelegram) {
-      const resetToken = token();
-      const currentRecovery = !canEmail ? { recoveryTelegramBotId: recoveryBot.id, telegramBots: { $elemMatch: { id: recoveryBot.id, revision: recoveryBot.revision, 'connection.ok': true, 'connection.chatType': 'private' } } } : {};
-      const updated = await users.updateOne({ _id: user._id, email: user.email ?? null, passwordHash: user.passwordHash, ...currentRecovery }, { $set: { resetHash: digest(resetToken), resetExpiresAt: new Date(Date.now() + 15 * 60000) } });
-      const text = `Reset your Scout password (valid for 15 minutes):\n${origin}/reset-password#${resetToken}\nIf you did not request this, ignore this message.`;
+      const resetToken = await issueReset(user, canEmail ? 'email' : 'telegram', canEmail ? {} : { recoveryTelegramBotId: recoveryBot.id, telegramBots: { $elemMatch: { id: recoveryBot.id, revision: recoveryBot.revision, 'connection.ok': true, 'connection.chatType': 'private' } } });
+      const text = `Choose a new Scout password (the link works for an hour):\n${origin}/reset-password#${resetToken}\n\nIf you didn’t ask for this, you can ignore it. Your password hasn’t changed.`;
       try {
-        if (!updated.matchedCount) throw new Error('Account changed during recovery');
+        if (!resetToken) throw new Error('Account changed during recovery');
         if (canEmail) await sendEmail({ to: user.email, subject: 'Reset your Scout password', text });
         else { const secrets = botSecrets(recoveryBot, vault); await sendTelegram(secrets, 'sendMessage', { chat_id: secrets.telegramChatId, text }); }
       } catch (error) { logger.warn('email.recovery_failed', { errorName: error.name }); /* Keep existing and unknown accounts indistinguishable. */ }
     }
-    res.json({ message: 'If this account has an available recovery method, instructions are on their way. You can also use your recovery key.' });
+    res.json({ message: 'If an account uses this email, a reset link is on its way.' });
   });
+  // A reset signs out every device and signs in here. Accounts that kept a recovery key get
+  // a new one; accounts made with email sign-up never needed one.
   app.post('/api/auth/reset', authLimit, async (req, res) => {
     const input = z.object({ username: username.optional(), email: email.optional(), recoveryKey: z.string().min(20).max(128).optional(), resetToken: z.string().min(20).max(128).optional(), password }).strict()
       .refine(v => !!v.resetToken !== !!((v.username || v.email) && v.recoveryKey), { message: 'Use a reset link or your username and recovery key.' }).parse(req.body);
     const filter = input.resetToken ? { resetHash: digest(input.resetToken), resetExpiresAt: { $gt: new Date() } } : { ...(input.email ? { email: input.email } : { username: input.username }), recoveryHash: digest(input.recoveryKey) };
-    const recoveryKey = token();
-    const user = await users.findOneAndUpdate(filter, { $set: { passwordHash: await hashPassword(input.password), recoveryHash: digest(recoveryKey) }, $inc: { authVersion: 1 }, $unset: { resetHash: '', resetExpiresAt: '' } }, { returnDocument: 'after' });
-    if (!user) throw failure(400, 'This recovery key or reset link is invalid or expired.');
+    const refused = input.resetToken ? 'This reset link has expired or was already used. Ask for a new one.' : 'That recovery key doesn’t match this account.';
+    const current = await users.findOne(filter);
+    if (!current) throw failure(400, refused);
+    const recoveryKey = current.recoveryHash ? token() : null;
+    // A link that came by email proves the inbox is theirs, as confirming it would.
+    const byEmail = !!input.resetToken && current.resetChannel === 'email' && !!current.email;
+    const user = await users.findOneAndUpdate({ _id: current._id, ...filter }, {
+      $set: { passwordHash: await hashPassword(input.password), ...(recoveryKey && { recoveryHash: digest(recoveryKey) }), ...(byEmail && !current.emailVerifiedAt && { emailVerifiedAt: new Date() }) },
+      $inc: { authVersion: 1 },
+      $unset: { resetHash: '', resetExpiresAt: '', resetChannel: '', ...(byEmail && { pendingVerification: '', emailVerificationHashes: '', emailVerificationExpiresAt: '' }) },
+    }, { returnDocument: 'after' });
+    if (!user) throw failure(400, refused);
+    if (user.pendingVerification) throw failure(403, 'Confirm your email to finish signing up. The link is in your inbox.', 'unverified');
     await sessions.deleteMany({ userId: user._id });
     await startSession(user, res);
-    res.json({ user: safeUser(user), recoveryKey });
+    res.json({ user: safeUser(user), ...(recoveryKey && { recoveryKey }) });
   });
 
   app.post('/api/support', async (req, res) => {
@@ -192,7 +272,7 @@ export async function createApp({ db, vault, appUrl = 'http://localhost:5173', s
     if (!await verifyPassword(input.currentPassword, req.user.passwordHash)) throw failure(400, 'Your current password is incorrect.');
     if (input.email === req.user.email) return res.json({ user: safeUser(req.user) });
     let user;
-    try { user = await users.findOneAndUpdate({ _id: req.user._id, passwordHash: req.user.passwordHash }, { $set: { email: input.email }, $unset: { emailVerifiedAt: '', emailVerificationHash: '', emailVerificationExpiresAt: '', resetHash: '', resetExpiresAt: '' } }, { returnDocument: 'after' }); }
+    try { user = await users.findOneAndUpdate({ _id: req.user._id, passwordHash: req.user.passwordHash }, { $set: { email: input.email }, $unset: { emailVerifiedAt: '', emailVerificationHashes: '', emailVerificationHash: '', emailVerificationExpiresAt: '', resetHash: '', resetExpiresAt: '', resetChannel: '' } }, { returnDocument: 'after' }); }
     catch (error) { if (error.code === 11000) throw failure(409, 'That email address is already in use.'); throw error; }
     if (!user) throw failure(409, 'Your account changed in another session. Please log in again.');
     await cancelDeliveries(db, { userId: user._id, botId: 'email' });
@@ -203,14 +283,14 @@ export async function createApp({ db, vault, appUrl = 'http://localhost:5173', s
     const input = z.object({ currentPassword: z.string().max(128), password }).strict().parse(req.body);
     await limit(`password:${req.user._id}`, 10);
     if (!await verifyPassword(input.currentPassword, req.user.passwordHash)) throw failure(400, 'Your current password is incorrect.');
-    const recoveryKey = token();
+    const recoveryKey = req.user.recoveryHash ? token() : null;
     const user = await users.findOneAndUpdate({ _id: req.user._id, passwordHash: req.user.passwordHash }, {
-      $set: { passwordHash: await hashPassword(input.password), recoveryHash: digest(recoveryKey) }, $inc: { authVersion: 1 }, $unset: { resetHash: '', resetExpiresAt: '' },
+      $set: { passwordHash: await hashPassword(input.password), ...(recoveryKey && { recoveryHash: digest(recoveryKey) }) }, $inc: { authVersion: 1 }, $unset: { resetHash: '', resetExpiresAt: '', resetChannel: '' },
     }, { returnDocument: 'after' });
     if (!user) throw failure(409, 'Your password changed in another session. Please log in again.');
     await sessions.deleteMany({ userId: user._id });
     await startSession(user, res);
-    res.json({ recoveryKey });
+    res.json({ message: 'Password changed. Your other devices are signed out.', ...(recoveryKey && { recoveryKey }) });
   });
   app.patch('/api/settings', async (req, res) => {
     const { settings, credentials, recoveryTelegramBotId } = z.object({ settings: settingsSchema.optional(), credentials: credentialsSchema.optional(), recoveryTelegramBotId: z.string().regex(/^[a-f\d]{24}$/i).nullable().optional() }).strict().parse(req.body);
@@ -316,7 +396,7 @@ export async function createApp({ db, vault, appUrl = 'http://localhost:5173', s
     try {
       if (source === 'ebay' && !ebayAvailable) throw new Error('eBay isn’t available on this server yet.');
       // Facebook pads a rare word with unrelated listings that Scout then drops, so it gets a common one.
-      const search = searchSchema.parse({ name: 'Connection test', query: source === 'facebook' ? 'chair' : 'boxraw', sources: [source] });
+      const search = searchSchema.parse({ query: source === 'facebook' ? 'chair' : 'boxraw', sources: [source] });
       // One site or place is enough to show the marketplace can be reached.
       const markets = searchMarkets(search, req.user.settings);
       const result = await scan({ source, user: req.user, secrets, ebayKeys, rates: await rates(), search: { ...search, ...markets, vintedRegions: markets.vintedRegions.slice(0, 1), ebayRegions: markets.ebayRegions.slice(0, 1), facebookLocations: markets.facebookLocations.slice(0, 1) } });
@@ -357,13 +437,37 @@ export async function createApp({ db, vault, appUrl = 'http://localhost:5173', s
     // New words, marketplaces, countries or places bring in listings Scout hasn't seen;
     // the next check files them quietly, like a new search, instead of alerting for each one.
     const before = { ...current, ...searchMarkets(current, req.user.settings) };
-    const widened = current.query !== input.query || !sameList(current.sources, input.sources) || !sameList(before.vintedRegions, input.vintedRegions) || !sameList(before.ebayRegions, input.ebayRegions)
+    const moved = !sameList(current.sources, input.sources) || !sameList(before.vintedRegions, input.vintedRegions) || !sameList(before.ebayRegions, input.ebayRegions)
       || !sameList(before.facebookLocations, input.facebookLocations);
+    const widened = moved || current.query !== input.query;
+    const rebudgeted = (current.minPrice ?? null) !== input.minPrice || (current.maxPrice ?? null) !== input.maxPrice || before.currency !== input.currency;
     const search = await searches.findOneAndUpdate(ownSearch(req), { $set: { ...input, nextRunAt: new Date(), knownProductIds: {}, ...(widened && { initializedSources: [] }) }, $inc: { revision: 1 } }, { returnDocument: 'after' });
     if (!search) throw failure(404, 'Search not found.');
     await rememberMarkets(req.user, search);
-    res.json({ search: publicSearch(search) });
+    const removed = moved || rebudgeted ? await clearFindsOutside(req.user._id, search, { where: moved, budget: rebudgeted }) : 0;
+    res.json({ search: publicSearch(search), removed });
   });
+  // A search keeps only the finds that fit it. Change where it looks or its budget, and the
+  // finds from elsewhere or at other prices leave it, along with their alerts, unless another
+  // search still has them. Only what changed is checked, so a find near the budget isn't
+  // dropped later because the day's exchange rate moved.
+  async function clearFindsOutside(userId, search, { where, budget }) {
+    const exchange = budget && (await rates()).rates;
+    const collected = await matches.find({ userId, searchIds: search._id }, { projection: { source: 1, marketplace: 1, price: 1, currency: 1 } }).toArray();
+    const outside = collected.filter(match => (where && !listedWithin(match, search)) || (budget && !pricedWithin(match, search, exchange))).map(match => match._id);
+    if (!outside.length) return 0;
+    await matches.updateMany({ _id: { $in: outside }, userId }, { $pull: { searchIds: search._id }, $unset: { [`routing.${search._id}`]: '' } });
+    await db.collection('deliveries').updateMany({ userId, matchId: { $in: outside } }, { $pull: { searchIds: search._id } });
+    const orphaned = await matches.distinct('_id', { _id: { $in: outside }, userId, searchIds: { $size: 0 } });
+    if (orphaned.length) {
+      await Promise.all([
+        matches.deleteMany({ _id: { $in: orphaned }, userId }),
+        db.collection('notifications').deleteMany({ userId, matchId: { $in: orphaned } }),
+      ]);
+      await cancelDeliveries(db, { userId, matchId: { $in: orphaned } });
+    }
+    return outside.length;
+  }
   app.patch('/api/searches/:id', async (req, res) => {
     const input = z.object({ active: z.boolean() }).strict().parse(req.body);
     const search = await searches.findOneAndUpdate(ownSearch(req), { $set: { active: input.active, nextRunAt: new Date() }, $inc: { revision: 1 } }, { returnDocument: 'after' });
@@ -480,7 +584,7 @@ export async function createApp({ db, vault, appUrl = 'http://localhost:5173', s
     if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON.' });
     if (error.type === 'entity.too.large') return res.status(413).json({ error: 'Request is too large.' });
     if (!error.status || error.status >= 500) logger.error('api.failed', { requestId: req.requestId, errorName: error.name });
-    if (error.status) return res.status(error.status).json({ error: error.message });
+    if (error.status) return res.status(error.status).json({ error: error.message, ...(error.reason && { reason: error.reason }) });
     res.status(500).json({ error: 'Something went wrong. Please try again.' });
   });
   return app;

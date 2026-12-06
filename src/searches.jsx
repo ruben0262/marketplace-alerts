@@ -37,8 +37,8 @@ function SearchCard({ search, bots, busy, act, onDelete }) {
   ].filter(Boolean);
   return <article className={`search-card ${search.active ? '' : 'is-paused'}`} aria-label={search.name}>
     <div className="search-card-head">
-      <div className="search-card-title"><Link to={`/app/searches/${search._id}/edit`}><h2>{search.name}</h2></Link><p>{search.query}</p></div>
-      <div className="state-toggle"><span aria-hidden="true">{search.active ? 'Active' : 'Paused'}</span><button type="button" role="switch" className="switch" aria-checked={search.active} aria-label={`${search.name} active`} disabled={busy} onClick={() => act(`/searches/${search._id}`, 'PATCH', { active: !search.active }, search.active ? `${search.name} is paused.` : `${search.name} is active again.`)} /></div>
+      <div className="search-card-title"><Link to={`/app/searches/${search._id}/edit`}><h2 className="search-title">{search.name}</h2></Link></div>
+      <div className="state-toggle"><span aria-hidden="true">{search.active ? 'Active' : 'Paused'}</span><button type="button" role="switch" className="switch" aria-checked={search.active} aria-label={`${search.name} active`} disabled={busy} onClick={() => act(`/searches/${search._id}`, 'PATCH', { active: !search.active }, search.active ? `“${search.name}” is paused.` : `“${search.name}” is active again.`)} /></div>
     </div>
     <ul className="facts">
       <li className="facts-sources">{search.sources.map(source => <BrandLogo key={source} source={source} decorative={false} />)}</li>
@@ -74,14 +74,14 @@ export function Searches() {
   </>;
 }
 
-const blank = { name: '', query: '', sources: ['vinted'], vintedRegions: ['GB'], ebayRegions: ['GB'], facebookLocations: ['london'], currency: 'GBP', minPrice: null, maxPrice: null, maxAgeHours: 24, requiredBrands: [], excludedSizes: [], includeKeywords: [], excludeKeywords: [], includeAnyGroups: [], ebayCategoryIds: [], vintedCatalogIds: [], active: true, notifyExisting: false, telegramBotIds: [], inAppNotifications: true, emailAlerts: false };
+const blank = { query: '', sources: ['vinted'], vintedRegions: ['GB'], ebayRegions: ['GB'], facebookLocations: ['london'], currency: 'GBP', minPrice: null, maxPrice: null, maxAgeHours: 24, requiredBrands: [], excludedSizes: [], includeKeywords: [], excludeKeywords: [], includeAnyGroups: [], ebayCategoryIds: [], vintedCatalogIds: [], active: true, notifyExisting: false, telegramBotIds: [], inAppNotifications: true, emailAlerts: false };
 const listFields = [['requiredBrands', 'Only these brands', 'Adidas, Nike', 'Leave empty for any brand.'], ['excludedSizes', 'Skip these sizes', 'XS, S', 'Sizes you don’t want, separated by commas.'], ['includeKeywords', 'Must include these words', 'vintage, jacket', 'Every word or phrase must appear.'], ['excludeKeywords', 'Skip these words', 'kids, replica, damaged', 'Hide listings with any of these.']];
 const split = value => value.split(',').map(v => v.trim()).filter(Boolean);
 const capitalize = value => value.charAt(0).toUpperCase() + value.slice(1);
 
 function NotificationPreview({ form, user }) {
   const terms = searchTerms(form.query);
-  const name = form.name.trim() || capitalize(terms.join(', ')) || 'your search';
+  const name = terms.join(', ') || 'your search';
   const title = capitalize(terms[0] || '') || 'A new listing';
   const sources = form.sources.map(sourceName), where = whereLabels(form);
   const facebookEvery = form.sources.includes('facebook') ? facebookInterval(form.facebookLocations.length, Math.max(1, terms.length), user.settings.pollInterval) : 0;
@@ -104,6 +104,18 @@ function NotificationPreview({ form, user }) {
   </aside>;
 }
 
+// Saving a search that looks in fewer places, or has a tighter budget, removes the finds
+// that no longer fit it (the server decides which). Say so before the button is pressed.
+function clearingNote(saved, form) {
+  const dropped = (key, list) => saved.sources.includes(key) && form.sources.includes(key) && saved[list].some(value => !form[list].includes(value));
+  const places = saved.sources.some(source => !form.sources.includes(source)) || dropped('vinted', 'vintedRegions') || dropped('ebay', 'ebayRegions') || dropped('facebook', 'facebookLocations');
+  const budget = saved.currency !== form.currency
+    || (form.maxPrice !== null && (saved.maxPrice === null || form.maxPrice < saved.maxPrice))
+    || (form.minPrice !== null && (saved.minPrice === null || form.minPrice > saved.minPrice));
+  if (!places && !budget) return '';
+  return `Saving removes this search’s finds ${places && budget ? 'from the places you took out or outside the new budget' : places ? 'from the places you took out' : 'outside the new budget'}.`;
+}
+
 export function SearchEditor() {
   const { id } = useParams(), [params] = useSearchParams(), { user } = useSession(), navigate = useNavigate(), action = useAction();
   // New searches start from the countries, places and currency used last time.
@@ -116,6 +128,8 @@ export function SearchEditor() {
   const [currencyChosen, setCurrencyChosen] = useState(false);
   const { data: exchange } = useResource('/rates');
   const [loading, setLoading] = useState(!!id), [loadError, setLoadError] = useState('');
+  // The search as saved, to say before saving which of its finds the changes will clear.
+  const [saved, setSaved] = useState(null);
   const [lists, setLists] = useState(Object.fromEntries([...listFields.map(f => f[0]), 'ebayCategoryIds', 'vintedCatalogIds', 'includeAnyGroups'].map(k => [k, ''])));
   useEffect(() => {
     let alive = true;
@@ -124,6 +138,7 @@ export function SearchEditor() {
       if (!search) throw new Error('This search could not be found.');
       if (!alive) return;
       setForm(Object.fromEntries(Object.keys(blank).map(k => [k, search[k] ?? start[k]])));
+      setSaved(search);
       setCurrencyChosen(search.currency !== defaultCurrency(search.vintedRegions, search.ebayRegions, search.sources, search.facebookLocations));
       setLists(Object.fromEntries(Object.keys(lists).map(k => [k, k === 'includeAnyGroups' ? search[k].map(g => g.join(', ')).join('\n') : search[k].join(', ')])));
     }).catch(e => { if (alive) setLoadError(e.message); }).finally(() => { if (alive) setLoading(false); });
@@ -141,23 +156,23 @@ export function SearchEditor() {
   const submit = e => { e.preventDefault(); action.run(async notify => {
     if (!form.sources.length) throw new Error('Choose at least one marketplace.');
     if (terms.length > MAX_TERMS) throw new Error(`Search for up to ${MAX_TERMS} items at once. Split the rest into another search.`);
-    const payload = { ...form, name: form.name.trim() || capitalize(terms.join(', ')).slice(0, 80), ...Object.fromEntries(Object.entries(lists).map(([k, v]) => [k, k === 'includeAnyGroups' ? v.split('\n').filter(s => s.trim()).map(split) : split(v)])) };
-    await api(id ? `/searches/${id}` : '/searches', { method: id ? 'PUT' : 'POST', body: payload });
-    notify(id ? 'Search saved.' : 'Search created. Scout is checking it now.');
+    const payload = { ...form, ...Object.fromEntries(Object.entries(lists).map(([k, v]) => [k, k === 'includeAnyGroups' ? v.split('\n').filter(s => s.trim()).map(split) : split(v)])) };
+    const result = await api(id ? `/searches/${id}` : '/searches', { method: id ? 'PUT' : 'POST', body: payload });
+    notify(!id ? 'Search created. Scout is checking it now.' : result.removed ? `Search saved. Removed ${result.removed} ${result.removed === 1 ? 'find that no longer fits' : 'finds that no longer fit'}.` : 'Search saved.');
     navigate('/app/searches');
   }); };
   if (loading) return <Loading />;
   if (loadError) return <LoadError message={loadError} />;
   const filtersUsed = listFields.filter(([key]) => lists[key].trim()).length + ['includeAnyGroups', 'vintedCatalogIds', 'ebayCategoryIds'].filter(key => lists[key].trim()).length;
+  const clearing = saved && clearingNote(saved, form);
   return <>
     <PageHeader title={id ? 'Edit search' : 'New search'} before={<Link className="back-link" to="/app/searches"><ArrowLeft size={18} /> My searches</Link>} />
     <form className="editor" onSubmit={submit}>
       <div className="editor-main">
         <section className="form-card" aria-labelledby="what-title">
           <h2 id="what-title">What are you looking for?</h2>
-          <Field className="field-lg" label="Search for" value={form.query} onChange={e => set('query', e.target.value)} required maxLength={300} placeholder="e.g. vintage adidas jacket, track top" hint={`Separate items with commas to look for up to ${MAX_TERMS} at once.`} autoFocus={!id && !form.query} />
+          <Field className="field-lg" label="Search for" value={form.query} onChange={e => set('query', e.target.value)} required maxLength={300} placeholder="e.g. vintage adidas jacket" hint={`This is also the search’s name. To look for up to ${MAX_TERMS} things at once, separate them with commas.`} autoFocus={!id && !form.query} />
           {terms.length > 1 && <div className={`term-list ${terms.length > MAX_TERMS ? 'is-over' : ''}`} aria-live="polite"><span>{terms.length > MAX_TERMS ? `${terms.length} items. The limit is ${MAX_TERMS}.` : `${terms.length} items, searched separately:`}</span><ul>{terms.map(term => <li key={term.toLowerCase()}>{term}</li>)}</ul></div>}
-          <Field label="Search name" value={form.name} onChange={e => set('name', e.target.value)} maxLength={80} placeholder={capitalize(terms.join(', ')) || 'My jacket hunt'} hint="Shown in your alerts. Leave empty to use your search words." />
         </section>
 
         <section className="form-card" aria-labelledby="where-title">
@@ -210,6 +225,7 @@ export function SearchEditor() {
           </div>
         </section>
 
+        {clearing && <p className="editor-note" role="status">{clearing}</p>}
         <div className="editor-actions"><Link to="/app/searches" className="button secondary">Cancel</Link><Submit busy={action.busy}>{id ? 'Save search' : 'Start scouting'}</Submit></div>
       </div>
       <NotificationPreview form={form} user={user} />

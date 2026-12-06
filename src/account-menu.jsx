@@ -6,6 +6,7 @@ import { useSession, displayName } from './session';
 import { api, useAction } from './api';
 import { Avatar } from './ui';
 import { disablePush } from './push';
+import { isStandalone } from './pwa';
 
 export default function AccountMenu({ placement = 'up' }) {
   const { user } = useSession(), action = useAction();
@@ -20,12 +21,12 @@ export default function AccountMenu({ placement = 'up' }) {
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape); };
   }, [open]);
   // Signing out stops this device's notifications for the account. A fresh page load
-  // lands on the home page every time (clearing the user first raced the app's
-  // redirect to /login) and leaves nothing of the account in memory.
+  // (clearing the user first raced the app's redirect to /login) leaves nothing of the
+  // account in memory. The installed app opens its login page, the browser the home page.
   const logout = () => action.run(async () => {
     await disablePush().catch(() => null);
     await api('/auth/logout', { method: 'POST' });
-    window.location.assign('/');
+    window.location.assign(isStandalone() ? '/login' : '/');
   });
   return <div className={`account account-${placement}`} ref={root} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
     <button type="button" className="account-trigger" ref={trigger} aria-label="Account menu" aria-expanded={open} aria-controls={id} onClick={() => setOpen(value => !value)}>

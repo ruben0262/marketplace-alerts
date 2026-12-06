@@ -23,8 +23,10 @@ const query = z.string().trim().min(1).max(300)
   .refine(value => searchTerms(value).length <= MAX_TERMS, `Search for up to ${MAX_TERMS} items at once.`)
   .refine(value => searchTerms(value).every(term => term.length <= 80), 'Keep each item under 80 characters.')
   .transform(value => searchTerms(value).join(', '));
+// A search is named by what it looks for, exactly as typed. Older copies of the app
+// still send a name of their own; it is accepted and replaced.
 export const searchSchema = z.object({
-  name: z.string().trim().min(1).max(80), query,
+  name: z.string().max(300).optional(), query,
   vintedRegions: vintedRegions.optional(), ebayRegions: ebayRegions.optional(), currency: currency.optional(),
   facebookLocations: facebookLocations.optional(),
   sources: z.array(z.enum(marketplaces)).min(1, 'Choose at least one marketplace.').max(marketplaces.length).transform(a => [...new Set(a)]).default(['vinted']),
@@ -36,7 +38,8 @@ export const searchSchema = z.object({
   active: z.boolean().default(true), notifyExisting: z.boolean().default(false),
   telegramBotIds: z.array(z.string().regex(/^[a-f\d]{24}$/i)).max(20).transform(ids => [...new Set(ids)]).optional(),
   emailAlerts: z.boolean().optional(), inAppNotifications: z.boolean().optional(),
-}).strict().refine(v => v.minPrice === null || v.maxPrice === null || v.minPrice <= v.maxPrice, { message: 'Maximum price must be at least the minimum price.', path: ['maxPrice'] });
+}).strict().refine(v => v.minPrice === null || v.maxPrice === null || v.minPrice <= v.maxPrice, { message: 'Maximum price must be at least the minimum price.', path: ['maxPrice'] })
+  .transform(search => ({ ...search, name: search.query }));
 
 export const settingsSchema = z.object({
   pollInterval: z.number().int().min(60).max(3600),
@@ -70,7 +73,7 @@ export const appPlatforms = ['iphone', 'ipad', 'android', 'desktop'];
 export function publicUser(user) {
   const bots = user.telegramBots || [];
   return { id: user._id.toString(), username: user.username, createdAt: user.createdAt,
-    email: user.email || '', emailVerified: !!user.emailVerifiedAt,
+    email: user.email || '', emailVerified: !!user.emailVerifiedAt, hasRecoveryKey: !!user.recoveryHash,
     settings: { ...defaults(), ...user.settings },
     configured: { ...Object.fromEntries(secretNames.map(key => [key, !!user.secrets?.[key]])), telegramBotToken: !!bots[0]?.botToken, telegramChatId: !!bots[0]?.chatId },
     connections: { ...user.connections, telegram: bots.find(bot => bot.connection?.ok)?.connection || bots[0]?.connection || { ok: false } },

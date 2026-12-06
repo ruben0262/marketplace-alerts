@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { cloneElement, useEffect, useId, useRef, useState } from 'react';
+import { Component, cloneElement, useEffect, useId, useRef, useState } from 'react';
 import { Search, CircleCheck, TriangleAlert, CircleDashed, CircleAlert, Package, KeyRound, Download, Copy, Check, LoaderCircle, RefreshCw } from 'lucide-react';
 import { useSession } from './session';
 
@@ -20,6 +20,41 @@ export function Loading({ label = 'Loading' }) {
   return <div className="loading" aria-busy="true"><span className="loading-dots" aria-hidden="true"><i /><i /><i /></span><span className="sr-only">{label}…</span></div>;
 }
 export const Spinner = Loading;
+
+// Code for a page that can't load usually means Scout was updated while this copy stayed
+// open: an installed app can stay open for days, and each release replaces those files.
+// Reloading once picks up the new version. Not more than once a minute, so a page that is
+// actually offline shows a message instead of reloading forever.
+const RELOADED = 'scout-update-reload';
+export const isStaleCode = error => /dynamically imported module|module script failed|Unable to preload|Loading (CSS )?chunk|error loading dynamically/i.test(String(error?.message || error));
+export function reloadForUpdate() {
+  try {
+    if (Date.now() - Number(sessionStorage.getItem(RELOADED) || 0) < 60000) return false;
+    sessionStorage.setItem(RELOADED, String(Date.now()));
+  } catch { /* Storage may be disabled; reload anyway. */ }
+  window.location.reload();
+  return true;
+}
+
+// Shows a message with a way back where a broken page would otherwise leave a blank screen.
+// It clears when `resetKey` (the address) changes, so the rest of the app keeps working.
+export class ErrorBoundary extends Component {
+  state = { error: null, reloading: false };
+  static getDerivedStateFromError(error) { return { error }; }
+  componentDidCatch(error) { if (isStaleCode(error) && reloadForUpdate()) this.setState({ reloading: true }); }
+  componentDidUpdate(previous) { if (this.state.error && previous.resetKey !== this.props.resetKey) this.setState({ error: null, reloading: false }); }
+  render() {
+    const { error, reloading } = this.state;
+    if (!error) return this.props.children;
+    if (reloading) return <Loading label="Updating Scout" />;
+    const offline = isStaleCode(error);
+    return <div className={this.props.inline ? 'empty' : 'standalone-message'} role="alert">
+      <h1>{offline ? 'Scout couldn’t load this page' : 'Something went wrong'}</h1>
+      <p>{offline ? 'Check your connection, then reload.' : 'Reload to try again. Your searches and finds are safe.'}</p>
+      <button type="button" className="button primary" onClick={() => window.location.reload()}><RefreshCw size={18} aria-hidden="true" /> Reload</button>
+    </div>;
+  }
+}
 
 export function LoadError({ message, retry }) {
   return <div className="load-error" role="alert"><CircleAlert size={22} aria-hidden="true" /><p>{message || 'This didn’t load.'}</p>{retry && <button type="button" className="button secondary small" onClick={retry}><RefreshCw size={16} /> Try again</button>}</div>;

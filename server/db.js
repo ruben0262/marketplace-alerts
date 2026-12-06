@@ -43,6 +43,7 @@ export async function connectDatabase(uri = databaseUri(), name = process.env.MO
     ]);
     logger?.info('mongodb.indexes_ready', { database: name });
     await migrateSearchMarkets(db);
+    await migrateSearchNames(db);
     return { db, client };
   } catch (error) {
     logger?.error('mongodb.connection_failed', { database: name, errorName: error.name, durationMs: Date.now() - started });
@@ -62,4 +63,11 @@ export async function migrateSearchMarkets(db) {
     update: { $set: searchMarkets(search, owners.get(search.userId.toString())) },
   } })), { ordered: false });
   return pending.length;
+}
+
+// Searches are named by what they look for. Ones saved with a name of their own take their
+// search words, so the name in every list and alert is the one the editor shows.
+export async function migrateSearchNames(db) {
+  const result = await db.collection('searches').updateMany({ $expr: { $ne: ['$name', '$query'] } }, [{ $set: { name: '$query' } }]);
+  return result.modifiedCount;
 }

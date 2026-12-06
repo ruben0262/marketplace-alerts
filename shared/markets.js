@@ -122,3 +122,35 @@ export function marketplaceName(source, marketplace = '') {
 
 // Amount in `from` expressed in `to`, using euro-based rates (EUR = 1).
 export const convert = (amount, from, to, rates) => from === to ? amount : amount / rates[from] * rates[to];
+
+// Whether a find was listed somewhere its search still looks: one of its marketplaces, and
+// one of its Vinted countries, eBay sites or Facebook places. A site Scout can't read is kept.
+export function listedWithin(match, search) {
+  if (!search.sources.includes(match.source)) return false;
+  const site = String(match.marketplace || '');
+  if (match.source === 'vinted') {
+    const code = countryCodes.find(item => site.endsWith(`vinted.${countries[item].domain}`));
+    return !code || search.vintedRegions.includes(code);
+  }
+  if (match.source === 'ebay') {
+    const code = site.replace(/^EBAY_/, '');
+    return !ebaySites[code] || search.ebayRegions.includes(code);
+  }
+  if (match.source === 'facebook') {
+    const place = site.replace(/^facebook:/, '');
+    return !facebookPlaces[place] || search.facebookLocations.includes(place);
+  }
+  return true;
+}
+
+// Whether a find's price is within its search's budget, converted as the scanner converts it.
+// A find without a price, or in a currency without a rate, is kept.
+export function pricedWithin(match, search, rates) {
+  const price = Number(match.price);
+  if (match.price === null || match.price === undefined || match.price === '' || !Number.isFinite(price)) return true;
+  const from = match.currency || search.currency;
+  if (!rates?.[from] || !rates?.[search.currency]) return true;
+  const amount = convert(price, from, search.currency, rates);
+  return (search.minPrice === null || search.minPrice === undefined || amount >= search.minPrice)
+    && (search.maxPrice === null || search.maxPrice === undefined || amount <= search.maxPrice);
+}
